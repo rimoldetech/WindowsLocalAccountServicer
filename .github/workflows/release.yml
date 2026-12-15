@@ -67,7 +67,7 @@ jobs:
             echo "prerelease=$prerelease"
           } >>"$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
 
@@ -113,7 +113,7 @@ jobs:
       PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
       PFX_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.check.outputs.tag }}
 
@@ -147,7 +147,7 @@ jobs:
           }
           finally { Remove-Item -LiteralPath $pfx -Force }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wlas-script
           path: WLAS.ps1
@@ -164,12 +164,12 @@ jobs:
       BASE: ${{ needs.check.outputs.base }}
       PRERELEASE: ${{ needs.check.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.check.outputs.tag }}
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: wlas-script
           path: release-script
@@ -179,7 +179,7 @@ jobs:
           dir=WLAS-$VERSION
           mkdir "$dir"
           cp release-script/WLAS.ps1 "$dir/"
-          cp README.md changes.md maintenance.md LICENSE "$dir/"
+          cp README.md changes.md LICENSE "$dir/"
           zip -r -X "$dir.zip" "$dir"
           unzip -l "$dir.zip"
           cp release-script/WLAS.ps1 WLAS.ps1
