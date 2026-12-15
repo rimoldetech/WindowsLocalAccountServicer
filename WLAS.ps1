@@ -1575,7 +1575,9 @@ function Get-WlasRid {
 function Get-WlasGroupMemberSid {
     param ([string]$GroupSid)
     $group = Get-LocalGroup -SID $GroupSid -ErrorAction Stop
-    $path = 'WinNT://{0}/{1},group' -f $env:COMPUTERNAME, $group.Name
+    # "." is this machine. Naming the computer instead costs seconds per bind on
+    # some machines (4.7 s on Windows Server 2022 runners) for no benefit.
+    $path = 'WinNT://./{0},group' -f $group.Name
     try {
         $adsi = [ADSI]$path
         $sids = New-Object System.Collections.Generic.List[string]
@@ -1610,7 +1612,7 @@ function Invoke-WlasGroupMembership {
     }
     try {
         $group = Get-LocalGroup -SID $GroupSid -ErrorAction Stop
-        $adsi = [ADSI]('WinNT://{0}/{1},group' -f $env:COMPUTERNAME, $group.Name)
+        $adsi = [ADSI]('WinNT://./{0},group' -f $group.Name)
         $memberPath = 'WinNT://{0}' -f $User.SID.Value
         if ($Remove) { $adsi.psbase.Invoke('Remove', $memberPath) } else { $adsi.psbase.Invoke('Add', $memberPath) }
     }
@@ -1635,7 +1637,7 @@ function Resolve-WlasGroup {
 
 function Get-WlasAdsiUser {
     param ([string]$Name)
-    return [ADSI]('WinNT://{0}/{1},user' -f $env:COMPUTERNAME, $Name)
+    return [ADSI]('WinNT://./{0},user' -f $Name)
 }
 
 function Get-WlasAdsiValue {
@@ -3565,7 +3567,7 @@ function Show-TuiUserTable {
 
 function Show-TuiPolicyHint {
     try {
-        $computer = [ADSI]('WinNT://{0}' -f $env:COMPUTERNAME)
+        $computer = [ADSI]'WinNT://.'
         $minLength = $computer.psbase.InvokeGet('MinPasswordLength')
         $maxAge = [int64]$computer.psbase.InvokeGet('MaxPasswordAge')
         $lockout = $computer.psbase.InvokeGet('MaxBadPasswordsAllowed')

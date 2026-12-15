@@ -47,7 +47,7 @@ BeforeAll {
         param ([string]$Name, [string]$GroupSid)
         $user = Get-LocalUser -Name $Name
         $group = Get-LocalGroup -SID $GroupSid
-        $adsi = [ADSI]("WinNT://$env:COMPUTERNAME/$($group.Name),group")
+        $adsi = [ADSI]("WinNT://./$($group.Name),group")
         foreach ($m in @($adsi.psbase.Invoke('Members'))) {
             $bytes = $m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null)
             if ((New-Object System.Security.Principal.SecurityIdentifier -ArgumentList ([byte[]]$bytes), 0).Value -eq $user.SID.Value) { return $true }
@@ -285,7 +285,7 @@ Describe 'Account changes' -Skip:(-not $Script:OnWindows) {
         $r.Output | Should -Match '\[NOCHANGE\]'
         $r = Invoke-Wlas @('-Username', $name, '-Action', 'SetInfo', '-MustChangePassword')
         $r.Code | Should -Be 0
-        $adsi = [ADSI]"WinNT://$env:COMPUTERNAME/$name,user"
+        $adsi = [ADSI]"WinNT://./$name,user"
         [int]$adsi.psbase.InvokeGet('PasswordExpired') | Should -Be 1
     }
 
@@ -344,10 +344,10 @@ public static class WltLogon {
                 $token = [IntPtr]::Zero
                 [void][WltLogon]::LogonUser($name, '.', 'wrong-password', 3, 0, [ref]$token)
             }
-            $adsi = [ADSI]"WinNT://$env:COMPUTERNAME/$name,user"
+            $adsi = [ADSI]"WinNT://./$name,user"
             if (-not $adsi.psbase.InvokeGet('IsAccountLocked')) { Set-ItResult -Skipped -Because 'the account did not lock on this runner' ; return }
             (Invoke-Wlas @('-Username', $name, '-Action', 'Unlock')).Code | Should -Be 0
-            $adsi = [ADSI]"WinNT://$env:COMPUTERNAME/$name,user"
+            $adsi = [ADSI]"WinNT://./$name,user"
             $adsi.psbase.InvokeGet('IsAccountLocked') | Should -BeFalse
             Test-LocalCredential -Name $name -Password $pw | Should -BeTrue
         }
@@ -384,7 +384,7 @@ public static class WltLogon {
 Describe 'Membership with an orphaned SID in Administrators (COR-1)' -Skip:(-not $Script:OnWindows) {
     It 'still reads and changes Administrators correctly' {
         $orphan = 'S-1-5-21-1111111111-2222222222-3333333333-1234'
-        $group = [ADSI]("WinNT://$env:COMPUTERNAME/" + (Get-LocalGroup -SID 'S-1-5-32-544').Name + ',group')
+        $group = [ADSI]('WinNT://./' + (Get-LocalGroup -SID 'S-1-5-32-544').Name + ',group')
         try { $group.psbase.Invoke('Add', "WinNT://$orphan") }
         catch { Set-ItResult -Skipped -Because "an unresolvable SID could not be added on this runner: $($_.Exception.Message)"; return }
         try {
