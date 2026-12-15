@@ -84,6 +84,29 @@ jobs:
           "Session: $((Get-Process -Id $PID).SessionId)"
           net accounts
 
+      - name: Timings of what WLAS calls, in a fresh process
+        shell: powershell
+        run: |
+          $probe = {
+            $t = [ordered]@{}
+            $t.Start = (Get-Date) - (Get-Process -Id $PID).StartTime
+            $t.ImportLocalAccounts = Measure-Command { Import-Module Microsoft.PowerShell.LocalAccounts }
+            $t.GetLocalUser = Measure-Command { $null = Get-LocalUser }
+            $t.GetLocalGroupBySid = Measure-Command { $null = Get-LocalGroup -SID S-1-5-32-544 }
+            $t.GetLocalGroupAll = Measure-Command { $null = Get-LocalGroup }
+            $t.AdsiMembers = Measure-Command { $g = [ADSI]"WinNT://$env:COMPUTERNAME/$((Get-LocalGroup -SID S-1-5-32-544).Name),group"; $null = @($g.psbase.Invoke('Members')) }
+            $t.CimOperatingSystem = Measure-Command { $null = Get-CimInstance Win32_OperatingSystem }
+            $t.EventSourceExists = Measure-Command { $null = [System.Diagnostics.EventLog]::SourceExists('WLAS') }
+            $t.ProcessesWithUser = Measure-Command { $null = Get-Process -IncludeUserName }
+            $t.Services = Measure-Command { $null = Get-CimInstance Win32_Service }
+            $t.ScheduledTasks = Measure-Command { $null = Get-ScheduledTask }
+            $t.WlasHelp = Measure-Command { & "$env:GITHUB_WORKSPACE\WLAS.ps1" -h | Out-Null }
+            $t.GetEnumerator() | ForEach-Object { '{0,-22} {1,8:N0} ms' -f $_.Key, $_.Value.TotalMilliseconds }
+          }
+          powershell -NoProfile -Command $probe
+          Measure-Command { powershell -NoProfile -File .\WLAS.ps1 -Action List | Out-Null } | ForEach-Object { 'Whole WLAS List run      {0:N0} ms' -f $_.TotalMilliseconds }
+          Measure-Command { powershell -NoProfile -File .\WLAS.ps1 -Action List | Out-Null } | ForEach-Object { 'Second WLAS List run     {0:N0} ms' -f $_.TotalMilliseconds }
+
       - name: Integration tests
         shell: powershell
         run: .\tests\Invoke-WlasTests.ps1 -Suite Integration -ResultPath integration.xml

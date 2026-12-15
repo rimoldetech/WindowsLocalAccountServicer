@@ -390,6 +390,7 @@ $Script:DormantBuiltInRids = @(501, 503, 504)
 $Script:UserListKey    = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
 $Script:WinlogonKey    = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $Script:ProfileListKey = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+$Script:ProductOptionsKey = 'SYSTEM\CurrentControlSet\Control\ProductOptions'
 
 # Windows LAPS policy locations, highest precedence first, plus legacy Microsoft LAPS.
 $Script:LapsPolicyKeys = @(
@@ -1361,16 +1362,13 @@ function Assert-WlasPreflight {
     if (-not (Test-WlasElevated)) {
         throw (Build-WlasError $code 'WLAS must run elevated. Start PowerShell with "Run as administrator", or run it from your RMM as SYSTEM.')
     }
-    try {
-        $os = Get-CimInstance -ClassName Win32_OperatingSystem -Property ProductType -ErrorAction Stop
-        if ([int]$os.ProductType -eq 2) {
-            throw (Build-WlasError $code 'This machine is a domain controller. Domain controllers have no local accounts; use the Active Directory tools instead.')
-        }
+    # LanmanNt is a domain controller (WinNT a workstation, ServerNT a member server).
+    # A registry read, since a CIM query can take seconds to start on some machines.
+    $productType = "$(Get-WlasRegistryValue -SubKey $Script:ProductOptionsKey -Name 'ProductType' -Default '')"
+    if ($productType -ieq 'LanmanNt') {
+        throw (Build-WlasError $code 'This machine is a domain controller. Domain controllers have no local accounts; use the Active Directory tools instead.')
     }
-    catch {
-        if ((Get-WlasErrorCode $_) -eq $code) { throw }
-        Write-Warn "Could not check whether this is a domain controller: $(Get-WlasErrorMessage $_)"
-    }
+    if (-not $productType) { Write-Warn 'Could not check whether this is a domain controller.' }
     try { Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop -Verbose:$false }
     catch { throw (Build-WlasError $code "The Microsoft.PowerShell.LocalAccounts module is not available: $(Get-WlasErrorMessage $_)") }
 }
@@ -3376,7 +3374,11 @@ function Clear-WlasScreen {
 }
 
 function Test-WlasVirtualTerminal {
-    try { return [bool]$Host.UI.SupportsVirtualTerminal } catch { return $false }
+    try {
+        if ([Console]::IsOutputRedirected) { return $false }
+        return [bool]$Host.UI.SupportsVirtualTerminal
+    }
+    catch { return $false }
 }
 
 function Write-TuiBanner {
