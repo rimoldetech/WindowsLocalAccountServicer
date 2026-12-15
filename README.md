@@ -332,7 +332,7 @@ Windows local account passwords are capped at **127 characters** by NTLM. `Set-L
 | Platform | Status |
 |---|---|
 | Windows Server 2022 and 2025, Windows PowerShell 5.1 | Tested in CI on every push, including a 32-bit host and a start from PowerShell 7 |
-| Windows 10, Windows 11, Windows Server 2016 and 2019 | Expected to work, tested by hand |
+| Windows 10, Windows 11, Windows Server 2016 and 2019 | Expected to work. Not covered by CI, so they're on the hand-test list in `maintenance.md` |
 | Domain controllers | Refused (exit 6) |
 
 The test suites live in `tests/`. `maintenance.md` explains how to run them.
