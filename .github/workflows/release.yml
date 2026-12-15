@@ -1,0 +1,237 @@
+# Fills in an existing GitHub release: checks the version matches the tag,
+# signs WLAS.ps1 when a code-signing certificate is set up, attaches the script,
+# a zip and SHA-256 hashes, and writes the release notes from changes.md.
+#
+# Flow: bump $Script:Version in WLAS.ps1 and add the changes.md entry, push,
+# create and publish the release and its tag on GitHub, then Actions > Release >
+# Run workflow, pick the tag under "Use workflow from" (or type it in the box).
+#
+# Tags: v4.0.0 (or 4.0.0) for a release. v4.0.0-rc1 (any -suffix) for a
+# pre-release of 4.0.0: the script in the repo still says 4.0.0, the notes come
+# from the 4.0.0 entry, and the GitHub release must be marked as a pre-release.
+# The attached copy gets the full version stamped in, so it reports 4.0.0-rc1.
+#
+# Signing is optional. Add two repository secrets to turn it on:
+#   SIGNING_CERT_PFX_BASE64  the code-signing .pfx, Base64-encoded
+#   SIGNING_CERT_PASSWORD    its password
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (leave empty if you picked the tag under "Use workflow from")
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check the tag, release and version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      base: ${{ steps.tag.outputs.base }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Work out the tag
+        id: tag
+        run: |
+          tag=$INPUT_TAG
+          if [ -z "$tag" ]; then
+            if [ "$GITHUB_REF_TYPE" != tag ]; then
+              echo "::error::This ran on the branch '$GITHUB_REF_NAME', not a tag. Under 'Use workflow from' pick the release tag (or type the tag in the box) and run it again."
+              exit 1
+            fi
+            tag=$GITHUB_REF_NAME
+          fi
+          full=${tag#v}
+          if ! printf '%s\n' "$full" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::$tag is not a version tag. Use v4.0.0, or v4.0.0-rc1 for a pre-release."
+            exit 1
+          fi
+          base=${full%%-*}
+          prerelease=false
+          [ "$full" = "$base" ] || prerelease=true
+          echo "tag $tag: version $full, base $base, pre-release $prerelease"
+          {
+            echo "tag=$tag"
+            echo "version=$full"
+            echo "base=$base"
+            echo "prerelease=$prerelease"
+          } >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Release exists and its pre-release flag matches the tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+        run: |
+          if ! marked=$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease); then
+            echo "::error::There is no GitHub release for $TAG yet. Create and publish it first, then run this again."
+            exit 1
+          fi
+          if [ "$PRERELEASE" = true ] && [ "$marked" != true ]; then
+            echo "::error::$TAG is a pre-release tag, but the GitHub release is not marked as a pre-release. Tick 'Set as a pre-release' and run this again."
+            exit 1
+          fi
+          if [ "$PRERELEASE" = false ] && [ "$marked" = true ]; then
+            echo "::error::$TAG is a final release tag, but the GitHub release is marked as a pre-release. Untick it and run this again."
+            exit 1
+          fi
+
+      - name: Version matches the tag and changes.md has an entry
+        env:
+          BASE: ${{ steps.tag.outputs.base }}
+        run: |
+          v=$(sed -n "s/^\$Script:Version = '\([^']*\)'.*/\1/p" WLAS.ps1)
+          echo "expecting $BASE: WLAS.ps1 says $v"
+          fail=0
+          [ "$v" = "$BASE" ] || { echo "::error::WLAS.ps1 says $v, the tag says $BASE"; fail=1; }
+          if ! grep -Eq "^[0-9]{4}\.[0-9]{2}\.[0-9]{2} - ${BASE//./\\.}([, ]|$)" changes.md; then
+            echo "::error::changes.md has no entry for $BASE"
+            fail=1
+          fi
+          [ "$fail" = 0 ]
+
+  sign:
+    name: Stamp and sign WLAS.ps1
+    needs: check
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      BASE: ${{ needs.check.outputs.base }}
+      PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+      PFX_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+
+      - name: Stamp a pre-release version into the copy being released
+        if: needs.check.outputs.prerelease == 'true'
+        shell: pwsh
+        run: |
+          $path = './WLAS.ps1'
+          $text = [IO.File]::ReadAllText($path)
+          $old = "`$Script:Version = '$env:BASE'"
+          $new = "`$Script:Version = '$env:VERSION'"
+          if (-not $text.Contains($old)) { Write-Output "::error::Could not find $old in WLAS.ps1"; exit 1 }
+          [IO.File]::WriteAllText($path, $text.Replace($old, $new), (New-Object Text.UTF8Encoding $false))
+          Write-Output "stamped $env:VERSION"
+
+      - name: Sign
+        shell: pwsh
+        run: |
+          if (-not $env:PFX_BASE64) {
+            Write-Output '::notice::No SIGNING_CERT_PFX_BASE64 secret, so WLAS.ps1 is released unsigned. The SHA-256 hash is still published.'
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          try {
+            $secure = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
+            $cert = Get-PfxCertificate -FilePath $pfx -Password $secure
+            $sig = Set-AuthenticodeSignature -FilePath ./WLAS.ps1 -Certificate $cert -TimestampServer 'http://timestamp.digicert.com' -HashAlgorithm SHA256
+            if ($sig.Status -ne 'Valid') { Write-Output "::error::Signing failed: $($sig.StatusMessage)"; exit 1 }
+            Write-Output "signed by $($cert.Subject)"
+          }
+          finally { Remove-Item -LiteralPath $pfx -Force }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wlas-script
+          path: WLAS.ps1
+          if-no-files-found: error
+
+  publish:
+    name: Attach files and write the notes
+    needs: [check, sign]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      BASE: ${{ needs.check.outputs.base }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wlas-script
+          path: release-script
+
+      - name: Build the zip and hashes
+        run: |
+          dir=WLAS-$VERSION
+          mkdir "$dir"
+          cp release-script/WLAS.ps1 "$dir/"
+          cp README.md changes.md maintenance.md LICENSE "$dir/"
+          zip -r -X "$dir.zip" "$dir"
+          unzip -l "$dir.zip"
+          cp release-script/WLAS.ps1 WLAS.ps1
+          sha256sum WLAS.ps1 "$dir.zip" >SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "ZIP=$dir.zip" >>"$GITHUB_ENV"
+
+      - name: Release notes from changes.md
+        run: |
+          : >notes.md
+          if [ "$PRERELEASE" = true ]; then
+            printf '**Pre-release** of WLAS %s, for testing. The notes below are for %s as it stands right now.\n\n' \
+              "$BASE" "$BASE" >>notes.md
+          fi
+
+          # The entry for this version: its header line down to the next header.
+          awk -v ver="$BASE" '
+            /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9] - / {
+              if (found) exit
+              if (index($0, "- " ver ",") || index($0, "- " ver " ") ||
+                  substr($0, length($0) - length(ver) - 1) == "- " ver) {
+                found = 1
+                print "## " $0
+                next
+              }
+            }
+            found { print }
+          ' changes.md >>notes.md
+
+          printf '\n### SHA-256\n\n```\n' >>notes.md
+          cat SHA256SUMS.txt >>notes.md
+          printf '```\n\nCheck a download with `Get-FileHash .\\WLAS.ps1` (PowerShell) or `sha256sum WLAS.ps1`.\n' >>notes.md
+
+          # Link to everything since the previous version. A final release
+          # compares against the previous final release; a pre-release against
+          # whatever tag came right before it.
+          final=0
+          [ "$PRERELEASE" = true ] || final=1
+          prev=$(git -c versionsort.suffix=- tag --sort=-v:refname |
+            awk -v t="$TAG" -v final="$final" '
+              seen && !(final && index($0, "-")) { print; exit }
+              $0 == t { seen = 1 }
+            ')
+          if [ -n "$prev" ]; then
+            printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$prev" "$TAG" >>notes.md
+          fi
+          cat notes.md
+
+      - name: Update the release
+        run: |
+          gh release edit "$TAG" --title "WLAS $VERSION" --notes-file notes.md
+          # WLAS.ps1 keeps the same name every release, so
+          # releases/latest/download/WLAS.ps1 always points at the newest final release.
+          gh release upload "$TAG" WLAS.ps1 "$ZIP" SHA256SUMS.txt --clobber

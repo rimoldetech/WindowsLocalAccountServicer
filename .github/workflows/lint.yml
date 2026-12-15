@@ -1,0 +1,72 @@
+name: Lint
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyzer:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $results = @(Invoke-ScriptAnalyzer -Path ./WLAS.ps1 -Settings ./PSScriptAnalyzerSettings.psd1)
+          $results | Format-Table -AutoSize -Wrap
+          foreach ($r in $results) {
+            Write-Output "::error file=WLAS.ps1,line=$($r.Line),title=$($r.RuleName)::$($r.Message)"
+          }
+          if ($results.Count -gt 0) { exit 1 }
+
+  basics:
+    name: Encoding, version and help
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Plain ASCII
+        # Windows PowerShell 5.1 reads a file without a BOM as ANSI, so any
+        # non-ASCII character in the script would turn into garbage.
+        shell: pwsh
+        run: |
+          $bad = Select-String -Path ./WLAS.ps1 -Pattern '[^\x00-\x7F]' -AllMatches
+          foreach ($b in $bad) { Write-Output "::error file=WLAS.ps1,line=$($b.LineNumber)::Non-ASCII character" }
+          if ($bad) { exit 1 }
+
+      - name: Version matches the top entry in changes.md
+        shell: bash
+        run: |
+          v=$(sed -n "s/^\$Script:Version = '\([^']*\)'.*/\1/p" WLAS.ps1)
+          top=$(grep -Em1 '^[0-9]{4}\.[0-9]{2}\.[0-9]{2} - [0-9]+\.[0-9]+\.[0-9]+' changes.md |
+            sed -E 's/^[0-9.]+ - ([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
+          echo "WLAS.ps1 says $v, changes.md starts with $top"
+          if [ -z "$v" ] || [ "$v" != "$top" ]; then
+            echo "::error::WLAS.ps1 says '$v' but the newest changes.md entry is '$top'. Bump both together."
+            exit 1
+          fi
+          n=$(grep -c "$v" WLAS.ps1)
+          if [ "$n" != 1 ]; then
+            echo "::error::The version $v appears $n times in WLAS.ps1. Keep it in \$Script:Version only."
+            exit 1
+          fi
+
+      - name: Parses and prints help under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          .\WLAS.ps1 -h
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Parses and prints help under PowerShell 7
+        shell: pwsh
+        run: |
+          ./WLAS.ps1 -h
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
