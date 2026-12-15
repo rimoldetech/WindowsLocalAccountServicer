@@ -10,7 +10,7 @@
 * BREAKING: stricter safety guards. Disable, Demote and Delete refuse the last enabled local administrator, the account running WLAS in an interactive session, and Microsoft-account users; Enable and Promote refuse Guest, DefaultAccount and WDAGUtilityAccount. `-Force` overrides any of them and every override is logged
 * BREAKING: WLAS writes an entry to the Application event log (source WLAS) for every change. `-NoEventLog` turns it off
 * BREAKING: WLAS always runs in 64-bit Windows PowerShell 5.1. Started from PowerShell 7 or a 32-bit host, it relaunches itself there and passes the output and exit code back
-* Group membership is read by SID through ADSI, so an orphaned domain or Entra SID in Administrators no longer makes Demote report "not an administrator" while the user stays one. A membership that can't be read is an error, never a silent "no"
+* Group membership is compared by SID. When an orphaned domain or Entra SID makes Get-LocalGroupMember fail, WLAS reads the raw SIDs through ADSI instead, so Demote no longer reports "not an administrator" while the user stays one. A membership that can't be read either way is an error, never a silent "no"
 * Running with no arguments under an RMM tool exits 2 with a message instead of waiting forever in the menu
 * Hide, Show and List always use the 64-bit registry view, so a 32-bit host no longer writes to WOW6432Node and reports success
 * Show deletes the UserList value instead of writing 1. Hide on a hidden account and Show on a visible one report `[NOCHANGE]`
@@ -32,6 +32,7 @@
 * New `-PasswordCharset Full|Safe|Alnum`. Safe uses only `_ . @ +` as symbols; Alnum is letters and digits only
 * Create, Ensure and ResetPassword explain a password-policy refusal instead of passing on Windows' error. A blank password refused by a minimum-length policy says so
 * `-Admin -NoPassword`, and Promote on an account that does not require a password, need `-Force` and warn that LimitBlankPasswordUse does not stop sign-in at the keyboard
+* WLAS clears Windows' "password not required" flag on any account it sets a password on, and sets it when it removes one. New-LocalUser leaves the flag set even when it gives the account a password, which made every such account look passwordless
 * Hiding an administrator needs `-Force` when nothing would record it (`-NoEventLog` and no `-LogPath`)
 * New `-LogPath` appends a line per change to a file. Neither log ever contains a password
 * New actions: Audit (read-only security report, with `-StaleDays` and `-Fix`), Ensure (converge an account to `-State Enabled|Disabled, Admin|Standard, Hidden|Visible`), Unlock, Rename (`-NewName`), AddToGroup and RemoveFromGroup (`-Group`, by name or SID)
@@ -49,6 +50,8 @@
 * New `-CheckUpdate` says whether a newer release is out. It never updates anything
 * Menu: hidden password entry typed twice, an offer to copy a generated password to the clipboard and clear the screen afterwards, Delete asks you to type the account name after showing what will happen, guards show before any prompt and can be overridden by typing OVERRIDE, new Unlock, Rename, group, Audit and password-policy screens, and every name is checked as on the command line
 * Help (`-h`, `-help`, `--help`, `/?`, `/help`) goes through Write-Output, so RMM tools that drop Write-Host still show it
+* ADSI is always bound as `WinNT://./`, never by computer name, which cost 4.7 seconds per bind on Windows Server 2022
+* `-Verbose` shows how long each phase of a run took
 * The version number lives in one place, `$Script:Version`
 * The entry point is `Invoke-WLAS`, so the script can be dot-sourced for testing without running
 * New Pester unit and integration tests, PSScriptAnalyzer, and GitHub Actions workflows for lint, tests (Windows Server 2022 and 2025, 32-bit host, PowerShell 7 relaunch) and releases

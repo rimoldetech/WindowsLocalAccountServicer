@@ -164,6 +164,7 @@ Every action reports `[NOCHANGE]` instead of `[OK]` when there was nothing to do
 | `-StaleDays`, `-Fix` | Audit: days without a sign-in before an account counts as stale (default 90), and remove orphaned sign-in screen entries. |
 | `-ParametersJson`, `-ParametersBase64`, `-ParametersFile` | Every parameter as one JSON object. Command-line values win over the payload, and unknown keys are an error. Prefer `-ParametersBase64` from an RMM tool: Windows PowerShell 5.1 and `cmd` strip the double quotes out of raw JSON on the way to the script. |
 | `-CheckUpdate` | Say whether a newer release is out. Never updates anything. |
+| `-Verbose` | Also show how long each phase of the run took, for a machine where WLAS is slow. |
 
 ---
 
