@@ -10,7 +10,7 @@ BeforeDiscovery {
 BeforeAll {
     $Script:WlasPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'WLAS.ps1'
     $Script:PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $Script:UserListKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+    $Script:TestUserListKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
     $Script:Made = New-Object System.Collections.Generic.List[string]
     Add-Type -AssemblyName System.DirectoryServices.AccountManagement
 
@@ -23,6 +23,7 @@ BeforeAll {
     # Runs WLAS the way an RMM agent does: a separate powershell.exe -File.
     function Invoke-Wlas {
         param ([string[]]$Arguments, [string]$Exe = $Script:PowerShell)
+        $ErrorActionPreference = 'Continue'
         $output = & $Exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script:WlasPath @Arguments 2>&1
         $text = (@($output) | ForEach-Object { "$_" }) -join "`n"
         Write-Host "---- WLAS $($Arguments -join ' ') => exit $LASTEXITCODE`n$text"
@@ -79,7 +80,7 @@ BeforeAll {
 AfterAll {
     foreach ($name in $Script:Made) {
         Get-LocalUser -Name $name -ErrorAction SilentlyContinue | Remove-LocalUser -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $Script:UserListKey -Name $name -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $Script:TestUserListKey -Name $name -ErrorAction SilentlyContinue
     }
 }
 
@@ -95,6 +96,8 @@ Describe 'Create and passwords' -Skip:(-not $Script:OnWindows) {
         Test-InGroup -Name $name -GroupSid 'S-1-5-32-545' | Should -BeTrue
         Test-InGroup -Name $name -GroupSid 'S-1-5-32-544' | Should -BeFalse
         (Get-LocalUser -Name $name).PasswordExpires | Should -BeNullOrEmpty
+        # New-LocalUser leaves "password not required" set; WLAS clears it.
+        (Get-LocalUser -Name $name).PasswordRequired | Should -BeTrue
         $r.Output | Should -Match '\[SUMMARY\]\s+1 ok, 0 failed'
     }
 
@@ -205,38 +208,6 @@ Describe 'Create and passwords' -Skip:(-not $Script:OnWindows) {
     It 'refuses a name that clashes with a local group (exit 2)' {
         $r = Invoke-Wlas @('-Username', 'Guests', '-Action', 'Create')
         $r.Code | Should -Be 2
-    }
-}
-
-Describe 'Rollback (in process, with a forced group failure)' -Skip:(-not $Script:OnWindows) {
-    BeforeAll {
-        . $Script:WlasPath
-        Import-Module Microsoft.PowerShell.LocalAccounts
-    }
-
-    It 'removes the new account again when a group add fails' {
-        $name = New-TestName
-        Initialize-WlasRun
-        $Script:Run.SuppliedPassword = [pscustomobject]@{ Kind = 'Generate'; Value = $null; From = 'generated' }
-        Mock Invoke-WlasGroupMembership { throw 'simulated group failure' }
-        $target = [pscustomobject]@{ Label = $name; Name = $name; Sid = $null }
-        $result = Invoke-WlasStep -Step (Build-WlasStep 'Create') -Target $target -Opt (ConvertTo-WlasOption -Bound @{})
-        $result.Status | Should -Be 'Failed'
-        $result.Message | Should -Match 'removed again'
-        Get-LocalUser -Name $name -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
-        ($Script:Run.Queue.ToArray() | ForEach-Object { $_.Text }) -join "`n" | Should -Not -Match 'Password:'
-    }
-
-    It 'keeps the account and prints the password first with -NoRollback' {
-        $name = New-TestName
-        Initialize-WlasRun
-        $Script:Run.SuppliedPassword = [pscustomobject]@{ Kind = 'Generate'; Value = $null; From = 'generated' }
-        Mock Invoke-WlasGroupMembership { throw 'simulated group failure' }
-        $target = [pscustomobject]@{ Label = $name; Name = $name; Sid = $null }
-        $result = Invoke-WlasStep -Step (Build-WlasStep 'Create') -Target $target -Opt (ConvertTo-WlasOption -Bound @{ NoRollback = $true })
-        $result.Status | Should -Be 'Failed'
-        Get-LocalUser -Name $name | Should -Not -BeNullOrEmpty
-        ($Script:Run.Queue.ToArray() | ForEach-Object { $_.Text }) -join "`n" | Should -Match 'Password:'
     }
 }
 
@@ -357,7 +328,20 @@ Describe 'Account changes' -Skip:(-not $Script:OnWindows) {
         $before = (net accounts) -join "`n"
         & net accounts /lockoutthreshold:3 | Out-Null
         try {
-            for ($i = 0; $i -lt 4; $i++) { [void](Test-LocalCredential -Name $name -Password 'wrong-password') }
+            if (-not ('WltLogon' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WltLogon {
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool LogonUser(string user, string domain, string password, int type, int provider, out IntPtr token);
+}
+'@
+            }
+            for ($i = 0; $i -lt 5; $i++) {
+                $token = [IntPtr]::Zero
+                [void][WltLogon]::LogonUser($name, '.', 'wrong-password', 3, 0, [ref]$token)
+            }
             $adsi = [ADSI]"WinNT://$env:COMPUTERNAME/$name,user"
             if (-not $adsi.psbase.InvokeGet('IsAccountLocked')) { Set-ItResult -Skipped -Because 'the account did not lock on this runner' ; return }
             (Invoke-Wlas @('-Username', $name, '-Action', 'Unlock')).Code | Should -Be 0
@@ -588,6 +572,7 @@ Describe 'Hosts' -Skip:(-not $Script:OnWindows) {
         Set-Content -LiteralPath $in -Value '' -Encoding ASCII
         $p = Start-Process -FilePath $Script:PowerShell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script:WlasPath`"" `
             -RedirectStandardInput $in -RedirectStandardOutput (Join-Path $TestDrive 'o.txt') -PassThru -WindowStyle Hidden
+        $null = $p.Handle   # without this, ExitCode stays empty after the process ends
         $done = $p.WaitForExit(60000)
         if (-not $done) { $p.Kill() }
         $done | Should -BeTrue
@@ -600,6 +585,7 @@ Describe 'Hosts' -Skip:(-not $Script:OnWindows) {
         $jobs = foreach ($n in @($a, $b)) {
             Start-Process -FilePath $Script:PowerShell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script:WlasPath`"", '-Username', $n, '-Action', 'Create', '-NoEventLog' -PassThru -WindowStyle Hidden
         }
+        foreach ($j in $jobs) { $null = $j.Handle }
         foreach ($j in $jobs) { $j.WaitForExit(120000) | Should -BeTrue; $j.ExitCode | Should -Be 0 }
         Get-LocalUser -Name $a | Should -Not -BeNullOrEmpty
         Get-LocalUser -Name $b | Should -Not -BeNullOrEmpty
@@ -612,7 +598,7 @@ Describe 'Audit' -Skip:(-not $Script:OnWindows) {
         [void](New-PlainUser -Name $name -Admin)
         (Invoke-Wlas @('-Username', $name, '-Action', 'Hide')).Code | Should -Be 0
         $orphan = New-TestName
-        New-ItemProperty -Path $Script:UserListKey -Name $orphan -Value 0 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $Script:TestUserListKey -Name $orphan -Value 0 -PropertyType DWord -Force | Out-Null
         $r = Invoke-Wlas @('-Action', 'Audit')
         $r.Code | Should -Be 5
         $r.Output | Should -Match "HiddenAdmin\s+$name"
@@ -659,6 +645,7 @@ Describe 'Interactive menu driven through stdin' -Skip:(-not $Script:OnWindows) 
         try {
             $p = Start-Process -FilePath $Script:PowerShell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script:WlasPath`"" `
                 -RedirectStandardInput $in -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
+            $null = $p.Handle
             $done = $p.WaitForExit(120000)
             if (-not $done) { $p.Kill() }
         }
@@ -667,5 +654,39 @@ Describe 'Interactive menu driven through stdin' -Skip:(-not $Script:OnWindows) 
         $done | Should -BeTrue
         (Get-LocalUser -Name $name -ErrorAction SilentlyContinue).FullName | Should -Be 'Menu User'
         $p.ExitCode | Should -Be 0
+    }
+}
+
+# Last on purpose: dot-sourcing WLAS.ps1 sets strict mode and its own $Script:
+# variables in this file's scope, so nothing may run after it.
+Describe 'Rollback (in process, with a forced group failure)' -Skip:(-not $Script:OnWindows) {
+    BeforeAll {
+        . $Script:WlasPath
+        Import-Module Microsoft.PowerShell.LocalAccounts
+    }
+
+    It 'removes the new account again when a group add fails' {
+        $name = New-TestName
+        Initialize-WlasRun
+        $Script:Run.SuppliedPassword = [pscustomobject]@{ Kind = 'Generate'; Value = $null; From = 'generated' }
+        Mock Invoke-WlasGroupMembership { throw 'simulated group failure' }
+        $target = [pscustomobject]@{ Label = $name; Name = $name; Sid = $null }
+        $result = Invoke-WlasStep -Step (Build-WlasStep 'Create') -Target $target -Opt (ConvertTo-WlasOption -Bound @{})
+        $result.Status | Should -Be 'Failed'
+        $result.Message | Should -Match 'removed again'
+        Get-LocalUser -Name $name -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        ($Script:Run.Queue.ToArray() | ForEach-Object { $_.Text }) -join "`n" | Should -Not -Match 'Password:'
+    }
+
+    It 'keeps the account and prints the password first with -NoRollback' {
+        $name = New-TestName
+        Initialize-WlasRun
+        $Script:Run.SuppliedPassword = [pscustomobject]@{ Kind = 'Generate'; Value = $null; From = 'generated' }
+        Mock Invoke-WlasGroupMembership { throw 'simulated group failure' }
+        $target = [pscustomobject]@{ Label = $name; Name = $name; Sid = $null }
+        $result = Invoke-WlasStep -Step (Build-WlasStep 'Create') -Target $target -Opt (ConvertTo-WlasOption -Bound @{ NoRollback = $true })
+        $result.Status | Should -Be 'Failed'
+        Get-LocalUser -Name $name | Should -Not -BeNullOrEmpty
+        ($Script:Run.Queue.ToArray() | ForEach-Object { $_.Text }) -join "`n" | Should -Match 'Password:'
     }
 }

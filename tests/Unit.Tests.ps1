@@ -10,6 +10,8 @@ BeforeAll {
     # Runs WLAS as its own process, the way an RMM tool does.
     function Invoke-WlasProcess {
         param ([string[]]$Arguments)
+        # The dot-sourced script set Stop; a child writing to stderr must not throw here.
+        $ErrorActionPreference = 'Continue'
         $exe = 'pwsh'
         if ($PSVersionTable.PSEdition -ne 'Core') { $exe = 'powershell.exe' }
         $output = & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script:WlasPath @Arguments 2>&1
@@ -63,7 +65,7 @@ Describe 'Password generator' {
             $pw | Should -MatchExactly '[A-Z]'
             $pw | Should -Match '[0-9]'
             if ($special) {
-                ($pw.ToCharArray() | Where-Object { $special.IndexOf($_) -ge 0 }).Count | Should -BeGreaterThan 0
+                @($pw.ToCharArray() | Where-Object { $special.IndexOf($_) -ge 0 }).Count | Should -BeGreaterThan 0
             }
             else {
                 $pw | Should -MatchExactly '^[a-zA-Z0-9]+$'
@@ -626,7 +628,8 @@ Describe 'Script entry point (as a process)' {
     }
 
     It 'writes one JSON document in Json mode, even for an error' {
-        $r = Invoke-WlasProcess -Arguments @('-Username', '*', '-Action', 'Enable', '-OutputFormat', 'Json')
+        # Not a wildcard name here: PowerShell on Linux would expand it as a file glob.
+        $r = Invoke-WlasProcess -Arguments @('-Username', 'jdoe', '-Action', 'Enable,Disable', '-OutputFormat', 'Json')
         $r.Code | Should -Be 2
         $doc = $r.Output | ConvertFrom-Json
         $doc.tool | Should -Be 'WLAS'

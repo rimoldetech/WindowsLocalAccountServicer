@@ -470,6 +470,7 @@ $Script:PasswordPools = @{
 $Script:PasswordGenerateAttempts = 3
 
 # Userflags bits (ADSI WinNT provider).
+$Script:UfPasswordNotRequired = 0x20
 $Script:UfDontExpirePassword = 0x10000
 
 #endregion
@@ -2037,7 +2038,7 @@ function Get-WlasGuardFinding {
         $findings.Add("'$name' is the built-in $builtIn account, which Windows keeps disabled and out of Administrators on purpose.")
     }
     if ($Action -eq 'Promote' -and $User.PasswordRequired -eq $false) {
-        $findings.Add("'$name' does not require a password, so it may have none. A blank password stops network and Remote Desktop sign-in (LimitBlankPasswordUse) but not sign-in at the keyboard.")
+        $findings.Add("Windows does not require a password for '$name', so it may have none. A blank password stops network and Remote Desktop sign-in (LimitBlankPasswordUse) but not sign-in at the keyboard. Accounts made with New-LocalUser carry this flag even with a password; a ResetPassword through WLAS clears it.")
     }
     if ($Action -eq 'Hide' -and $isAdmin -and -not (Test-WlasAuditSink)) {
         $findings.Add("'$name' is an administrator, and hidden administrators are a known persistence trick (MITRE ATT&CK T1564.002). With -NoEventLog and no -LogPath nothing would record this.")
@@ -2080,6 +2081,21 @@ function Get-WlasNeverExpiry {
     if ($Opt.MustChangePassword) { return $false }
     if (Test-WlasBound $Opt 'PasswordExpires') { return (-not $Opt.PasswordExpires) }
     return $true
+}
+
+# New-LocalUser leaves "password not required" set even when it sets a password,
+# so the flag says nothing about whether an account really has one. WLAS keeps it
+# honest on every account it sets a password on: cleared with a password, set
+# without one.
+function Invoke-WlasPasswordRequiredFlag {
+    param ([string]$Name, [bool]$Required)
+    $adsi = Get-WlasAdsiUser -Name $Name
+    $flags = [int](Get-WlasAdsiValue -Adsi $adsi -Property 'UserFlags')
+    $wanted = $flags -bor $Script:UfPasswordNotRequired
+    if ($Required) { $wanted = $flags -band (-bnot $Script:UfPasswordNotRequired) }
+    if ($wanted -eq $flags) { return }
+    $adsi.psbase.InvokeSet('UserFlags', $wanted)
+    $adsi.psbase.CommitChanges()
 }
 
 function Invoke-WlasMustChangePassword {
@@ -2200,6 +2216,7 @@ function Invoke-WlasCreate {
 
     $stage = 'setting the password flags'
     try {
+        if (-not $blank) { Invoke-WlasPasswordRequiredFlag -Name $name -Required $true }
         if ($blank -and $neverExpires) {
             # New-LocalUser cannot combine -NoPassword with -PasswordNeverExpires.
             Set-LocalUser -SID $created.SID -PasswordNeverExpires $true -ErrorAction Stop -Confirm:$false
@@ -2257,13 +2274,21 @@ function Invoke-WlasResetPassword {
     if ($gate) { return $gate }
 
     $sid = $User.SID
+    $wasRequired = [bool]$User.PasswordRequired
     try {
+        # Windows refuses a blank password while the account requires one.
+        if ($blank) { Invoke-WlasPasswordRequiredFlag -Name $User.Name -Required $false }
         $pw = Invoke-WlasWithPassword -Opt $Opt -Apply {
             param ($plain)
             Set-LocalUser -SID $sid -Password (ConvertTo-WlasSecureString -Plain $plain) -ErrorAction Stop -Confirm:$false
         }
+        if (-not $blank) { Invoke-WlasPasswordRequiredFlag -Name $User.Name -Required $true }
     }
     catch {
+        if ($blank -and $wasRequired) {
+            try { Invoke-WlasPasswordRequiredFlag -Name $User.Name -Required $true }
+            catch { Write-Verbose "Restoring the password-required flag: $(Get-WlasErrorMessage $_)" }
+        }
         if ($blank) {
             return (Build-WlasResult -Step $Step -Target $Target -Status 'Failed' -ExitClass $Script:ExitCodes.Runtime `
                 -Message "Windows refused a blank password for '$($User.Name)', most likely because the password policy sets a minimum length (see 'net accounts'). Set a password instead. ($(Get-WlasErrorMessage $_))")
@@ -2826,9 +2851,9 @@ function Get-WlasAuditFinding {
         if ($u.Enabled -and $rid -eq 501 -and $builtIn) { $findings.Add((Build-WlasFinding 'High' 'GuestEnabled' $name 'The built-in Guest account is enabled.')) }
         if ($u.Enabled -and $rid -eq 503 -and $builtIn) { $findings.Add((Build-WlasFinding 'Medium' 'DefaultAccountEnabled' $name 'The built-in DefaultAccount is enabled.')) }
         if ($u.Enabled -and $u.PasswordRequired -eq $false) {
-            $sev = 'Medium'
-            if ($isAdmin) { $sev = 'High' }
-            $findings.Add((Build-WlasFinding $sev 'PasswordNotRequired' $name 'Enabled, and does not require a password, so it may have none.'))
+            $sev = 'Low'
+            if ($isAdmin) { $sev = 'Medium' }
+            $findings.Add((Build-WlasFinding $sev 'PasswordNotRequired' $name 'Enabled, and Windows does not require a password for it, so it may have none. New-LocalUser sets this even with a password; a ResetPassword through WLAS clears it.'))
         }
         if ($u.Enabled -and $isAdmin) {
             $never = Test-WlasPasswordNeverExpiry -Name $name
@@ -3241,6 +3266,11 @@ function Get-WlasRunMode {
 # output), since it writes to stdout as it goes.
 function Invoke-WLAS {
     param ([hashtable]$Bound = @{})
+    # -WhatIf and -Confirm set these for everything the script calls, module
+    # auto-loading included. WLAS reads them from $Bound and does its own dry
+    # run and prompts, so the cmdlets it calls must neither pretend nor ask.
+    $WhatIfPreference = $false
+    $ConfirmPreference = 'None'
     $Script:WlasExitCode = 0
     $o = ConvertTo-WlasOption -Bound $Bound
     $format = 'Text'
@@ -3290,9 +3320,6 @@ function Invoke-WLAS {
         $run.EventLog = -not $o.NoEventLog
         $run.LogPath = $o.LogPath
         $run.Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        # WLAS does its own dry run and prompts, so the cmdlets it calls must not.
-        $WhatIfPreference = $false
-        $ConfirmPreference = 'None'
 
         if ($mode -ne 'Tui') { Write-Info "WLAS v$($Script:Version)" }
         if ($run.WhatIf) { Write-Info 'Dry run: nothing will be changed.' }
