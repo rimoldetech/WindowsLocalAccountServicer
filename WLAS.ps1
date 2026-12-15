@@ -1577,10 +1577,23 @@ function Get-WlasRid {
     return -1
 }
 
-# Members of a local group as SIDs, read through ADSI without translating names,
-# so an orphaned domain or Entra SID cannot break it. Throws when the group can't
-# be read: "unknown" is never reported as "not a member" (COR-1).
+# Members of a local group as SIDs, compared by SID, never by name (COR-1).
+# Get-LocalGroupMember is fast but throws when the group holds a SID it cannot
+# resolve (common after leaving a domain or Entra tenant). Then ADSI reads the
+# raw SIDs instead. If both fail this throws: "unknown" is never "not a member".
 function Get-WlasGroupMemberSid {
+    param ([string]$GroupSid)
+    try {
+        $members = @(Get-LocalGroupMember -SID $GroupSid -ErrorAction Stop)
+        return @($members | ForEach-Object { $_.SID.Value })
+    }
+    catch {
+        Write-Verbose "Get-LocalGroupMember failed for $GroupSid, reading the members through ADSI: $(Get-WlasErrorMessage $_)"
+    }
+    return (Get-WlasGroupMemberSidAdsi -GroupSid $GroupSid)
+}
+
+function Get-WlasGroupMemberSidAdsi {
     param ([string]$GroupSid)
     $group = Get-LocalGroup -SID $GroupSid -ErrorAction Stop
     # "." is this machine. Naming the computer instead costs seconds per bind on

@@ -667,6 +667,15 @@ Describe 'Rollback (in process, with a forced group failure)' -Skip:(-not $Scrip
         Import-Module Microsoft.PowerShell.LocalAccounts
     }
 
+    It 'reads Administrators the same way through the ADSI fallback (orphaned SID case)' {
+        $fast = @(Get-WlasGroupMemberSid -GroupSid 'S-1-5-32-544' | Sort-Object)
+        $adsi = @(Get-WlasGroupMemberSidAdsi -GroupSid 'S-1-5-32-544' | Sort-Object)
+        $fast.Count | Should -BeGreaterThan 0
+        $adsi | Should -Be $fast
+        Mock Get-LocalGroupMember { throw 'simulated: An error (1789) occurred while enumerating the group membership.' }
+        @(Get-WlasGroupMemberSid -GroupSid 'S-1-5-32-544' | Sort-Object) | Should -Be $fast
+    }
+
     It 'removes the new account again when a group add fails' {
         $name = New-TestName
         Initialize-WlasRun
