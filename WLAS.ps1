@@ -2082,9 +2082,6 @@ function Get-WlasGuardFinding {
     if (@('Enable', 'Promote') -contains $Action -and $Script:DormantBuiltInRids -contains $rid -and $builtIn) {
         $findings.Add("'$name' is the built-in $builtIn account, which Windows keeps disabled and out of Administrators on purpose.")
     }
-    if ($Action -eq 'Promote' -and $User.PasswordRequired -eq $false) {
-        $findings.Add("Windows does not require a password for '$name', so it may have none. A blank password stops network and Remote Desktop sign-in (LimitBlankPasswordUse) but not sign-in at the keyboard. Accounts made with New-LocalUser carry this flag even with a password; a ResetPassword through WLAS clears it.")
-    }
     if ($Action -eq 'Hide' -and $isAdmin -and -not (Test-WlasAuditSink)) {
         $findings.Add("'$name' is an administrator, and hidden administrators are a known persistence trick (MITRE ATT&CK T1564.002). With -NoEventLog and no -LogPath nothing would record this.")
     }
@@ -2297,6 +2294,7 @@ function Invoke-WlasCreate {
 
     if ($blank) {
         Write-Info 'No password set.'
+        Add-WlasKnownBlank -Target $Target
         if ($makeAdmin) { Write-Warn "'$name' is an administrator with no password. Anyone at the keyboard can sign in as it." }
     }
     elseif (-not $published) {
@@ -2352,6 +2350,7 @@ function Invoke-WlasResetPassword {
         if (Test-WlasIsAdmin -Ctx $Ctx -User $User) {
             Write-Warn "'$($User.Name)' is an administrator with no password. Anyone at the keyboard can sign in as it."
         }
+        Add-WlasKnownBlank -Target $Target
         return (Build-WlasResult -Step $Step -Target $Target -Status 'Changed' -Message "Password removed for '$($User.Name)'.")
     }
     Publish-WlasPassword -Opt $Opt -UserName $User.Name -Password $pw.Value -Generated $pw.Generated -Label 'New password'
@@ -2449,12 +2448,35 @@ function Invoke-WlasUnlock {
     return (Build-WlasResult -Step $Step -Target $Target -Status 'Changed' -Message "Unlocked account '$($User.Name)'.")
 }
 
+# Remembers that this run left the account with no password (Create or
+# ResetPassword with -NoPassword), so a later Promote in the same run knows it.
+function Add-WlasKnownBlank {
+    param ($Target)
+    $Target | Add-Member -NotePropertyName KnownBlank -NotePropertyValue $true -Force
+}
+
+function Test-WlasKnownBlank {
+    param ($Target)
+    return [bool]($Target.PSObject.Properties['KnownBlank'] -and $Target.KnownBlank)
+}
+
 function Invoke-WlasPromote {
     param ($Step, $Target, $Opt, $User, $Ctx)
     if (Test-WlasIsAdmin -Ctx $Ctx -User $User) {
         return (Build-WlasResult -Step $Step -Target $Target -Status 'NoChange' -Message "User '$($User.Name)' is already in the Administrators group.")
     }
-    $blocked = Resolve-WlasGuard -Findings (Get-WlasGuardFinding -Action 'Promote' -User $User -Ctx $Ctx -Opt $Opt) -Opt $Opt -Step $Step -Target $Target
+    $findings = New-Object System.Collections.Generic.List[string]
+    foreach ($f in @(Get-WlasGuardFinding -Action 'Promote' -User $User -Ctx $Ctx -Opt $Opt)) { $findings.Add($f) }
+    # Block only when WLAS knows there is no password. The "password not required"
+    # flag alone is only a hint: New-LocalUser sets it even with a password.
+    $blankNote = 'A blank password stops network and Remote Desktop sign-in (LimitBlankPasswordUse) but not sign-in at the keyboard.'
+    if (Test-WlasKnownBlank -Target $Target) {
+        $findings.Add("'$($User.Name)' has no password: this run just left it without one. $blankNote")
+    }
+    elseif ($User.PasswordRequired -eq $false) {
+        Write-Warn "Windows does not require a password for '$($User.Name)', so it may have none. $blankNote Accounts made with New-LocalUser carry this flag even with a password; a ResetPassword through WLAS clears it."
+    }
+    $blocked = Resolve-WlasGuard -Findings $findings.ToArray() -Opt $Opt -Step $Step -Target $Target
     if ($blocked) { return $blocked }
     $gate = Get-WlasGate -Step $Step -Target $Target -Preview "add '$($User.Name)' to Administrators"
     if ($gate) { return $gate }

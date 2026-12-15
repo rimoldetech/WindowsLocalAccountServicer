@@ -191,6 +191,22 @@ Describe 'Create and passwords' -Skip:(-not $Script:OnWindows) {
         (Get-LocalUser -Name $name).PasswordRequired | Should -BeFalse
     }
 
+    It 'warns on Promote of an existing passwordless account, but blocks it when the same run removed the password' {
+        $name = New-TestName
+        (Invoke-Wlas @('-Username', $name, '-Action', 'Create', '-NoPassword')).Code | Should -Be 0
+        $r = Invoke-Wlas @('-Username', $name, '-Action', 'Promote')
+        $r.Code | Should -Be 0
+        $r.Output | Should -Match '\[WARN\].*does not require a password'
+        Test-InGroup -Name $name -GroupSid 'S-1-5-32-544' | Should -BeTrue
+
+        $name2 = New-TestName
+        $r = Invoke-Wlas @('-Username', $name2, '-Action', 'Create,Promote', '-NoPassword')
+        $r.Code | Should -Be 5
+        $r.Output | Should -Match 'Blocked: .*has no password'
+        Test-InGroup -Name $name2 -GroupSid 'S-1-5-32-544' | Should -BeFalse
+        (Invoke-Wlas @('-Username', $name2, '-Action', 'Promote')).Code | Should -Be 0
+    }
+
     It 'fails cleanly on an unknown -Group before creating anything' {
         $name = New-TestName
         $r = Invoke-Wlas @('-Username', $name, '-Action', 'Create', '-Group', 'No Such Group Here')

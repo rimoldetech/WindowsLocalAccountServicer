@@ -31,7 +31,7 @@
 * Password generator: no modulo bias, one RNG, look-alike characters (`0 O o 1 l I`) left out of every set, never starts with a special character, and retries up to 3 times if the password policy refuses one
 * New `-PasswordCharset Full|Safe|Alnum`. Safe uses only `_ . @ +` as symbols; Alnum is letters and digits only
 * Create, Ensure and ResetPassword explain a password-policy refusal instead of passing on Windows' error. A blank password refused by a minimum-length policy says so
-* `-Admin -NoPassword`, and Promote on an account that does not require a password, need `-Force` and warn that LimitBlankPasswordUse does not stop sign-in at the keyboard
+* `-Admin -NoPassword`, and Promote of an account the same run left without a password, need `-Force`, since LimitBlankPasswordUse does not stop sign-in at the keyboard. Promote of any other account Windows does not require a password for warns instead of blocking, since Windows gives no safe way to tell whether it really has one
 * WLAS clears Windows' "password not required" flag on any account it sets a password on, and sets it when it removes one. New-LocalUser leaves the flag set even when it gives the account a password, which made every such account look passwordless
 * Hiding an administrator needs `-Force` when nothing would record it (`-NoEventLog` and no `-LogPath`)
 * New `-LogPath` appends a line per change to a file. Neither log ever contains a password

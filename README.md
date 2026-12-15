@@ -119,7 +119,7 @@ Every action reports `[NOCHANGE]` instead of `[OK]` when there was nothing to do
 | `-PasswordFile` | First line of a file. Add `-DeletePasswordFile` to remove the file once read. |
 | `-PasswordEnvVar` | Name of an environment variable holding the password. |
 | `-SecurePassword` | A SecureString, if your caller has one. |
-| `-NoPassword` | No password. With `-Admin` or Promote this needs `-Force` (see Security below). |
+| `-NoPassword` | No password. Making that account an admin in the same run (`-Admin`, or a later Promote) needs `-Force` (see Security below). |
 | `-PasswordOutput` | `Console`, `None` or `File`. Default: `Console` for a password WLAS generated, `None` for one you supplied. |
 | `-PasswordOutputPath` | File or folder for `-PasswordOutput File`. Default: a new file in `%ProgramData%\WLAS`, readable by SYSTEM and Administrators only. |
 | `-EchoPassword` | Print the password even if you supplied it, like 3.x did. |
@@ -267,7 +267,7 @@ WLAS refuses these unless you add `-Force`. Each refusal exits 4 and says why, a
 - Disable, Demote or Delete of the account running WLAS in an interactive session
 - Disable, Demote, Delete or ResetPassword on an account linked to a Microsoft account
 - Enable or Promote of Guest, DefaultAccount or WDAGUtilityAccount
-- Create with `-Admin -NoPassword`, or Promote of an account that doesn't require a password
+- Create with `-Admin -NoPassword`, or Promote of an account the same run just left without a password (Create or ResetPassword with `-NoPassword`). Promote of any other account Windows doesn't require a password for gets a `[WARN]` instead, since Windows can't say whether it actually has one
 - Hide on an administrator when nothing would record it (`-NoEventLog` and no `-LogPath`)
 - ResetPassword, Disable, Delete or Rename of the account Windows LAPS or legacy Microsoft LAPS manages
 - Delete of a signed-in user (use `-LogOffUser` to sign them out instead) or of the automatic sign-in account
@@ -291,7 +291,7 @@ So, in order of preference:
 
 A password you supply is never printed back unless you ask with `-EchoPassword`. Neither the event log nor `-LogPath` ever gets a password.
 
-**Blank passwords.** Windows' LimitBlankPasswordUse setting stops an account with no password signing in over the network or Remote Desktop, but not at the keyboard. An admin with no password is an admin anyone at the machine can be. That's why it needs `-Force`.
+**Blank passwords.** Windows' LimitBlankPasswordUse setting stops an account with no password signing in over the network or Remote Desktop, but not at the keyboard. An admin with no password is an admin anyone at the machine can be. That's why making one needs `-Force` when WLAS knows the password is blank. When it doesn't know, it warns: the only safe hint Windows gives is the "password not required" flag, and New-LocalUser sets that even with a password. WLAS keeps the flag accurate on every account it sets or removes a password on.
 
 **Hidden admins.** Hiding an administrator from the sign-in screen is a known attacker trick (MITRE ATT&CK T1564.002). WLAS logs every Hide, and Audit lists hidden admins, so your legitimate ones can be told apart from someone else's.
 

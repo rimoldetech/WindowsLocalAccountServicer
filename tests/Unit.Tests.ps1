@@ -466,9 +466,29 @@ Describe 'Guards' {
         @(Get-WlasGuardFinding -Action 'ResetPassword' -User $MsUser -Ctx $ctx -Opt $Opt) -join ' ' | Should -Match 'Microsoft account'
     }
 
-    It 'blocks Promote of an account that does not require a password' {
+    It 'only warns on Promote when the password-not-required flag is the only sign of a blank password' {
+        Mock Invoke-WlasGroupMembership { }
         $ctx = New-FakeContext -Users @($Alice, $NoPw) -AdminSids @($Alice.SID.Value)
-        @(Get-WlasGuardFinding -Action 'Promote' -User $NoPw -Ctx $ctx -Opt $Opt) -join ' ' | Should -Match 'LimitBlankPasswordUse'
+        @(Get-WlasGuardFinding -Action 'Promote' -User $NoPw -Ctx $ctx -Opt $Opt).Count | Should -Be 0
+        $target = [pscustomobject]@{ Label = 'nopw'; Name = 'nopw'; Sid = $NoPw.SID.Value }
+        $result = Invoke-WlasPromote -Step (Build-WlasStep 'Promote') -Target $target -Opt $Opt -User $NoPw -Ctx $ctx
+        $result.Status | Should -Be 'Changed'
+        @($Script:Run.Queue.ToArray() | Where-Object { $_.Level -eq 'Warn' }).Count | Should -Be 1
+        Should -Invoke Invoke-WlasGroupMembership -Times 1 -Exactly
+    }
+
+    It 'blocks Promote when this run left the account without a password, unless -Force' {
+        Mock Invoke-WlasGroupMembership { }
+        $ctx = New-FakeContext -Users @($Alice, $NoPw) -AdminSids @($Alice.SID.Value)
+        $target = [pscustomobject]@{ Label = 'nopw'; Name = 'nopw'; Sid = $NoPw.SID.Value }
+        Add-WlasKnownBlank -Target $target
+        $result = Invoke-WlasPromote -Step (Build-WlasStep 'Promote') -Target $target -Opt $Opt -User $NoPw -Ctx $ctx
+        $result.Status | Should -Be 'Blocked'
+        $result.ExitClass | Should -Be 4
+        $result.Message | Should -Match 'LimitBlankPasswordUse'
+        Should -Invoke Invoke-WlasGroupMembership -Times 0 -Exactly
+        $forced = Invoke-WlasPromote -Step (Build-WlasStep 'Promote') -Target $target -Opt (ConvertTo-WlasOption -Bound @{ Force = $true }) -User $NoPw -Ctx $ctx
+        $forced.Status | Should -Be 'Changed'
     }
 
     It 'blocks hiding an administrator only when nothing would log it' {
