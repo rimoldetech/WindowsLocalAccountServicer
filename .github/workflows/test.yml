@@ -1,0 +1,95 @@
+# Unit tests run anywhere. Integration tests create, change and delete real local
+# accounts, so they only run on GitHub's throwaway Windows runners, which run
+# elevated. Every failure becomes an annotation on the run page.
+name: Test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-linux:
+    name: Unit (PowerShell 7, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Pester
+        shell: pwsh
+        run: Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck
+
+      - name: Unit tests
+        shell: pwsh
+        run: ./tests/Invoke-WlasTests.ps1 -Suite Unit -ResultPath unit-linux.xml
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-linux
+          path: unit-linux.xml
+
+  unit-windows:
+    name: Unit (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Pester for Windows PowerShell
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck -AllowClobber
+
+      - name: Unit tests
+        shell: powershell
+        run: .\tests\Invoke-WlasTests.ps1 -Suite Unit -ResultPath unit-windows.xml
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-windows
+          path: unit-windows.xml
+
+  integration:
+    name: Integration (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Pester for Windows PowerShell
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck -AllowClobber
+
+      - name: Runner facts
+        shell: powershell
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion) $([Environment]::Is64BitProcess)"
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          whoami /groups | Select-String 'S-1-16-12288|Mandatory'
+          Get-LocalUser | Format-Table Name, Enabled, PrincipalSource -AutoSize
+          Get-LocalGroupMember -SID S-1-5-32-544 | Format-Table -AutoSize
+          "Session: $((Get-Process -Id $PID).SessionId)"
+          net accounts
+
+      - name: Integration tests
+        shell: powershell
+        run: .\tests\Invoke-WlasTests.ps1 -Suite Integration -ResultPath integration.xml
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-${{ matrix.os }}
+          path: integration.xml
