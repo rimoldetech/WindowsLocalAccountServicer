@@ -506,6 +506,13 @@ $Script:TuiColors = @{
     Raw      = 'Green'
 }
 
+# -Verbose prints how long each phase took, for chasing a slow machine.
+$Script:WlasClock = [System.Diagnostics.Stopwatch]::StartNew()
+function Write-WlasTrace {
+    param ([string]$Phase)
+    Write-Verbose ('[{0,6:N0} ms] {1}' -f $Script:WlasClock.Elapsed.TotalMilliseconds, $Phase)
+}
+
 function Initialize-WlasRun {
     param (
         [string]$Mode = 'Text',
@@ -1369,6 +1376,7 @@ function Assert-WlasPreflight {
         throw (Build-WlasError $code 'This machine is a domain controller. Domain controllers have no local accounts; use the Active Directory tools instead.')
     }
     if (-not $productType) { Write-Warn 'Could not check whether this is a domain controller.' }
+    Write-WlasTrace 'elevation and edition checked'
     try { Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop -Verbose:$false }
     catch { throw (Build-WlasError $code "The Microsoft.PowerShell.LocalAccounts module is not available: $(Get-WlasErrorMessage $_)") }
 }
@@ -1716,8 +1724,10 @@ function Get-WlasLapsMatch {
 # (PERF-1, PERF-3): one Get-LocalUser, one Administrators read, one UserList read.
 function Get-WlasContext {
     $users = @(Get-LocalUser)
+    Write-WlasTrace 'local users read'
     $adminSids = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($s in @(Get-WlasGroupMemberSid -GroupSid $Script:AdminGroupSid)) { [void]$adminSids.Add($s) }
+    Write-WlasTrace 'Administrators read'
     $laps = @()
     try { $laps = @(Get-WlasLapsPolicy) }
     catch { Write-Verbose "Could not read the LAPS policy: $(Get-WlasErrorMessage $_)" }
@@ -3102,6 +3112,7 @@ function Invoke-WlasRun {
             }
             if ($multi) { Write-Info "--- $($step.Label): $($target.Label) ---" }
             $result = Invoke-WlasStep -Step $step -Target $target -Opt $Opt
+            Write-WlasTrace "$($step.Label) done"
             Add-WlasResult $result
             Publish-WlasOutput
             if ($step.Action -eq 'Create' -and $result.Status -eq 'DryRun') { $target.DryRunCreated = $true }
@@ -3114,6 +3125,7 @@ function Invoke-WlasRun {
     foreach ($step in @($Plan.GlobalSteps)) {
         if ($multi) { Write-Info "--- $($step.Label) ---" }
         $result = Invoke-WlasStep -Step $step -Target $null -Opt $Opt
+        Write-WlasTrace "$($step.Label) done"
         Add-WlasResult $result
         Publish-WlasOutput
     }
@@ -3317,6 +3329,7 @@ function Invoke-WLAS {
         }
 
         Assert-WlasUsage -Opt $o
+        Write-WlasTrace 'parameters checked'
         $mode = Get-WlasRunMode -Opt $o
         $tuiAllowed = [Environment]::GetEnvironmentVariable($Script:TuiRedirectEnvVar, 'Process') -eq '1'
         if ($mode -eq 'Tui' -and -not (Test-WlasInteractive) -and -not $tuiAllowed) {
@@ -3334,6 +3347,7 @@ function Invoke-WLAS {
         [Environment]::SetEnvironmentVariable($Script:RelaunchEnvVar, $null, 'Process')
 
         Assert-WlasPreflight
+        Write-WlasTrace 'pre-flight done'
 
         $run = $Script:Run
         $run.WhatIf = [bool]$o.DryRun -or ($Bound.ContainsKey('WhatIf') -and [bool]$Bound['WhatIf'])
@@ -3345,6 +3359,7 @@ function Invoke-WLAS {
         $run.EventLog = -not $o.NoEventLog
         $run.LogPath = $o.LogPath
         $run.Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        Write-WlasTrace 'identity read'
 
         if ($mode -ne 'Tui') { Write-Info "WLAS v$($Script:Version)" }
         if ($run.WhatIf) { Write-Info 'Dry run: nothing will be changed.' }
