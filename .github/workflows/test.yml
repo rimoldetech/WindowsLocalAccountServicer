@@ -17,7 +17,7 @@ jobs:
     name: Unit (PowerShell 7, Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install Pester
         shell: pwsh
@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: ./tests/Invoke-WlasTests.ps1 -Suite Unit -ResultPath unit-linux.xml
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: unit-linux
@@ -37,7 +37,7 @@ jobs:
     name: Unit (Windows PowerShell 5.1)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install Pester for Windows PowerShell
         shell: powershell
@@ -50,7 +50,7 @@ jobs:
         shell: powershell
         run: .\tests\Invoke-WlasTests.ps1 -Suite Unit -ResultPath unit-windows.xml
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: unit-windows
@@ -64,7 +64,7 @@ jobs:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install Pester for Windows PowerShell
         shell: powershell
@@ -94,7 +94,7 @@ jobs:
         shell: powershell
         run: .\tests\Invoke-WlasTests.ps1 -Suite Integration -ResultPath integration.xml
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: integration-${{ matrix.os }}
