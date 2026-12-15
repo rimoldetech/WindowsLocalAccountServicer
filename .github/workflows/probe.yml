@@ -1,0 +1,49 @@
+# Temporary: compares ways of reading local group members on each runner image.
+name: Probe
+
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/probe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Group member timings
+        shell: powershell
+        run: |
+          $probe = {
+            $name = (Get-LocalGroup -SID S-1-5-32-544).Name
+            $t = [ordered]@{}
+            $t.BindComputerName = Measure-Command { $g = [ADSI]"WinNT://$env:COMPUTERNAME/$name,group"; $null = $g.psbase.Name }
+            $t.MembersComputerName = Measure-Command { $g = [ADSI]"WinNT://$env:COMPUTERNAME/$name,group"; $null = @($g.psbase.Invoke('Members')) }
+            $t.MembersComputerName2 = Measure-Command { $g = [ADSI]"WinNT://$env:COMPUTERNAME/$name,group"; $null = @($g.psbase.Invoke('Members')) }
+            $t.MembersDot = Measure-Command { $g = [ADSI]"WinNT://./$name,group"; $null = @($g.psbase.Invoke('Members')) }
+            $t.MembersLocalhost = Measure-Command { $g = [ADSI]"WinNT://localhost/$name,group"; $null = @($g.psbase.Invoke('Members')) }
+            $t.MembersSidsDot = Measure-Command {
+              $g = [ADSI]"WinNT://./$name,group"
+              foreach ($m in @($g.psbase.Invoke('Members'))) { $null = $m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null) }
+            }
+            $t.GetLocalGroupMember = Measure-Command { $null = Get-LocalGroupMember -SID S-1-5-32-544 }
+            $t.UserDot = Measure-Command { $u = [ADSI]"WinNT://./runneradmin,user"; $null = $u.psbase.InvokeGet('UserFlags') }
+            $t.UserComputerName = Measure-Command { $u = [ADSI]"WinNT://$env:COMPUTERNAME/runneradmin,user"; $null = $u.psbase.InvokeGet('UserFlags') }
+            $t.UserGroupsDot = Measure-Command { $u = [ADSI]"WinNT://./runneradmin,user"; $null = @($u.psbase.Invoke('Groups')) }
+            $t.ComputerPolicyDot = Measure-Command { $c = [ADSI]"WinNT://."; $null = $c.psbase.InvokeGet('MinPasswordLength') }
+            $t.GetEnumerator() | ForEach-Object { '{0,-22} {1,8:N0} ms' -f $_.Key, $_.Value.TotalMilliseconds }
+            $g = [ADSI]"WinNT://./$name,group"
+            'Members via ./: ' + ((@($g.psbase.Invoke('Members')) | ForEach-Object { (New-Object Security.Principal.SecurityIdentifier -ArgumentList ([byte[]]$_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)), 0).Value }) -join ', ')
+            "Computer: $env:COMPUTERNAME  DNS: $([System.Net.Dns]::GetHostName())"
+          }
+          powershell -NoProfile -Command $probe
+          Resolve-DnsName $env:COMPUTERNAME -ErrorAction SilentlyContinue | Format-Table -AutoSize
+          Measure-Command { [System.Net.Dns]::GetHostAddresses($env:COMPUTERNAME) } | ForEach-Object { 'DNS lookup of own name   {0:N0} ms' -f $_.TotalMilliseconds }
+          Get-Content C:\Windows\System32\drivers\etc\hosts | Select-String -NotMatch '^#'
