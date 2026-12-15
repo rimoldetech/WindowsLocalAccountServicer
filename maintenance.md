@@ -15,6 +15,7 @@ A checklist for keeping WLAS working, meant to be run every couple of months. WL
     - Lint: PSScriptAnalyzer, plain ASCII, the version check, and `-h` under 5.1 and 7.
     - Test: unit tests on Linux PowerShell 7 and Windows PowerShell 5.1, and integration tests on Windows Server 2022 and 2025 that create, change and delete real accounts, including a 32-bit host, a start from PowerShell 7, an orphaned SID in Administrators, the menu driven through stdin, and a simulated LAPS policy.
     - If one is red, the run page lists every failed test as an annotation. Start there.
+    - The Test run's "WLAS phase timings" step shows how long each phase of a List run took on each image. Anything over a second deserves a look: on Windows Server 2022 an ADSI bind by computer name cost 4.7 seconds, and the Administrators read cost 5, before WLAS was changed to avoid both. Run `.\WLAS.ps1 -Action List -Verbose` on a slow machine for the same breakdown.
     - A test that couldn't run on the runner (no profile could be made, the session is session 0, and so on) shows as a skipped notice rather than a failure. Read those too: a check that used to run and now skips means the runner changed.
 
 2. Check the runner images. GitHub retires Windows images every so often (windows-2019 went in 2025).
