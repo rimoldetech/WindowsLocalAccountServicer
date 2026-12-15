@@ -203,6 +203,8 @@ Describe 'Create and passwords' -Skip:(-not $Script:OnWindows) {
         $r = Invoke-Wlas @('-Username', $name, '-Action', 'Create', '-Group', 'S-1-5-32-555')
         $r.Code | Should -Be 0
         Test-InGroup -Name $name -GroupSid 'S-1-5-32-555' | Should -BeTrue
+        $rdu = [regex]::Escape((Get-LocalGroup -SID 'S-1-5-32-555').Name)
+        (Invoke-Wlas @('-Username', $name)).Output | Should -Match "Groups\s+: .*$rdu"
     }
 
     It 'refuses a name that clashes with a local group (exit 2)' {

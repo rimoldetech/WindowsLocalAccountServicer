@@ -114,7 +114,7 @@ Every action reports `[NOCHANGE]` instead of `[OK]` when there was nothing to do
 | (none) | A password is generated: 20 characters by default, at least one lowercase, uppercase, digit and symbol, never starting with a symbol, no look-alikes (`0 O o 1 l I`). |
 | `-PasswordLength` | Generated length, 8 to 127. |
 | `-PasswordCharset` | `Full` (default, symbols `!@#$%^&*()-_=+`), `Safe` (symbols `_ . @ +` only, for shells and copy-paste), `Alnum` (letters and digits only). |
-| `-Password` | Plain text. An empty value is an error. |
+| `-Password` | Plain text. An empty value is an error. A password starting with `-` has to be written `-Password:'-abc'`, or use `-PasswordBase64`. |
 | `-PasswordBase64` | Base64 of the UTF-8 password, for shells that mangle `&`, `%`, `^` and friends. |
 | `-PasswordFile` | First line of a file. Add `-DeletePasswordFile` to remove the file once read. |
 | `-PasswordEnvVar` | Name of an environment variable holding the password. |
@@ -162,7 +162,7 @@ Every action reports `[NOCHANGE]` instead of `[OK]` when there was nothing to do
 | `-LogPath` | Also append a line per change to this file. |
 | `-NoEventLog` | Don't write to the Application event log. |
 | `-StaleDays`, `-Fix` | Audit: days without a sign-in before an account counts as stale (default 90), and remove orphaned sign-in screen entries. |
-| `-ParametersJson`, `-ParametersBase64`, `-ParametersFile` | Every parameter as one JSON object. Command-line values win over the payload, and unknown keys are an error. |
+| `-ParametersJson`, `-ParametersBase64`, `-ParametersFile` | Every parameter as one JSON object. Command-line values win over the payload, and unknown keys are an error. Prefer `-ParametersBase64` from an RMM tool: Windows PowerShell 5.1 and `cmd` strip the double quotes out of raw JSON on the way to the script. |
 | `-CheckUpdate` | Say whether a newer release is out. Never updates anything. |
 
 ---

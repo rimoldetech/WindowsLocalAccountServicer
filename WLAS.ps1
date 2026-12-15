@@ -1814,16 +1814,38 @@ function Get-WlasUserProfile {
     return (Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$Sid'" -ErrorAction Stop)
 }
 
+# The local groups an account is in, asked of the account itself (one ADSI call)
+# rather than by reading every group, which is slow on some machines.
 function Get-WlasUserGroupName {
-    param ([string]$UserSid)
+    param ([string]$Name)
+    $adsi = Get-WlasAdsiUser -Name $Name
     $names = New-Object System.Collections.Generic.List[string]
-    foreach ($g in @(Get-LocalGroup)) {
-        try {
-            if (@(Get-WlasGroupMemberSid -GroupSid $g.SID.Value) -contains $UserSid) { $names.Add($g.Name) }
-        }
-        catch { $names.Add("$($g.Name) (could not be read)") }
+    foreach ($g in @($adsi.psbase.Invoke('Groups'))) {
+        $names.Add([string]$g.GetType().InvokeMember('Name', 'GetProperty', $null, $g, $null))
     }
     return $names.ToArray()
+}
+
+# Profile path and whether it is loaded, from the registry: ProfileList for the
+# path, a hive under HKEY_USERS for "loaded". Quicker than Win32_UserProfile.
+function Get-WlasProfileInfo {
+    param ([string]$Sid)
+    $path = $null
+    $base = Open-WlasHklm
+    try {
+        $key = $base.OpenSubKey("$($Script:ProfileListKey)\$Sid", $false)
+        if ($null -ne $key) { try { $path = $key.GetValue('ProfileImagePath', $null) } finally { $key.Dispose() } }
+    }
+    finally { $base.Dispose() }
+    if (-not $path) { return $null }
+    $users = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::Users, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $hive = $users.OpenSubKey($Sid, $false)
+        $loaded = $null -ne $hive
+        if ($hive) { $hive.Dispose() }
+    }
+    finally { $users.Dispose() }
+    return [pscustomobject]@{ Path = [string]$path; Loaded = $loaded }
 }
 
 #endregion
@@ -2746,10 +2768,13 @@ function Get-WlasAccountDetail {
     $profilePath = $null
     $profileLoaded = $null
     try {
-        $p = Get-WlasUserProfile -Sid $sid
-        if ($p) { $profilePath = $p.LocalPath; $profileLoaded = [bool]$p.Loaded }
+        $p = Get-WlasProfileInfo -Sid $sid
+        if ($p) { $profilePath = $p.Path; $profileLoaded = $p.Loaded }
     }
     catch { Write-Verbose "Profile lookup: $(Get-WlasErrorMessage $_)" }
+    $groups = @()
+    try { $groups = @(Get-WlasUserGroupName -Name $name) }
+    catch { $groups = @("(could not be read: $(Get-WlasErrorMessage $_))") }
     $sessions = @(Get-WlasUserProcess -Name $name | Where-Object { $_.SessionId -gt 0 } | ForEach-Object { $_.SessionId } | Sort-Object -Unique)
     $laps = Get-WlasLapsMatch -Laps $Ctx.Laps -User $User
     $lapsText = $null
@@ -2773,7 +2798,7 @@ function Get-WlasAccountDetail {
         passwordExpires       = Format-WlasDate $User.PasswordExpires -Iso
         accountExpires        = Format-WlasDate $User.AccountExpires -Iso
         lastLogon             = Format-WlasDate $User.LastLogon -Iso
-        groups                = @(Get-WlasUserGroupName -UserSid $sid)
+        groups                = $groups
         profilePath           = $profilePath
         profileLoaded         = $profileLoaded
         sessions              = $sessions
