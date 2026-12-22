@@ -196,7 +196,13 @@
     The same JSON object, read from a UTF-8 file.
 
 .PARAMETER CheckUpdate
-    Report whether a newer WLAS release is out. Never updates anything.
+    Ask GitHub whether a newer WLAS release is out, and say so after any other
+    output. Pre-releases are never offered. Run on its own it exits 5 when there
+    is a newer release and 1 when the check failed. Never updates anything.
+
+.PARAMETER NoUpdateCheck
+    Do not contact GitHub when the menu starts. Nothing but the menu and
+    -CheckUpdate ever does.
 
 .PARAMETER ShowHelp
     Brief help. Also -h, -help, --help, /? and /help.
@@ -249,7 +255,7 @@
     Requires local Administrator rights and Windows PowerShell 5.1.
     Designed for TacticalRMM and similar RMM platforms.
     Exit codes: 0 success, 1 runtime failure, 2 usage error, 3 account not found,
-    4 blocked by a safety guard, 5 partial success or Audit findings,
+    4 blocked by a safety guard, 5 partial success, Audit findings or an update,
     6 pre-flight failure.
 #>
 
@@ -358,6 +364,8 @@ param (
 
     [switch]$CheckUpdate,
 
+    [switch]$NoUpdateCheck,
+
     [Alias('h', 'help')]
     [switch]$ShowHelp
 )
@@ -371,7 +379,10 @@ $ErrorActionPreference = 'Stop'
 $Script:Version = '4.0.0'
 
 $Script:RepoUrl = 'https://github.com/rimoldetech/WindowsLocalAccountServicer'
+# GitHub's "latest" is the newest release that is not marked as a pre-release.
 $Script:ReleaseApiUrl = 'https://api.github.com/repos/rimoldetech/WindowsLocalAccountServicer/releases/latest'
+$Script:UpdateTimeoutSeconds = 15
+$Script:UpdateMenuWaitMs = 2000   # longest the menu holds its first screen for the answer
 
 $Script:AdminGroupSid = 'S-1-5-32-544'   # BUILTIN\Administrators
 $Script:UsersGroupSid = 'S-1-5-32-545'   # BUILTIN\Users
@@ -528,6 +539,7 @@ function Initialize-WlasRun {
         Accounts              = $null
         AccountInfo           = New-Object System.Collections.Generic.List[object]
         Audit                 = $null
+        Update                = $null
         Secrets               = New-Object System.Collections.Generic.List[string]
         SuppliedPassword      = $null
         LastGeneratedPassword = $null
@@ -971,6 +983,10 @@ function Assert-WlasUsage {
     }
     if ((Test-WlasBound $Opt 'PasswordOutputPath') -and $Opt.PasswordOutput -ne 'File') {
         Write-Warn '-PasswordOutputPath is ignored without -PasswordOutput File.'
+    }
+
+    if ($Opt.CheckUpdate -and $Opt.NoUpdateCheck) {
+        throw (Build-WlasError $usage '-CheckUpdate and -NoUpdateCheck contradict each other. Pick one.')
     }
 
     # Account fields (SEC-8)
@@ -3204,7 +3220,7 @@ function Get-WlasRunExitCode {
 
 #endregion
 
-#region -- Help, update check and JSON output ---------------------------------------
+#region -- Help ---------------------------------------------------------------------
 
 function Write-WlasHelp {
     $lines = @(
@@ -3260,29 +3276,114 @@ function Write-WlasHelp {
         '  -OutputFormat Text|Json  Json writes one JSON document'
         '  -LogPath <file>          Also log changes to a file  (Event Log is on unless -NoEventLog)'
         '  -ParametersJson | -ParametersBase64 | -ParametersFile   All parameters as one JSON object'
-        '  -CheckUpdate             Say whether a newer release is out'
+        '  -CheckUpdate             Say whether a newer release is out (on its own: exits 5 if so)'
+        '  -NoUpdateCheck           Keep the menu from asking GitHub about updates'
         ''
         'EXIT CODES'
         '  0 ok   1 failed   2 usage error   3 not found   4 blocked by a guard'
-        '  5 partial success or Audit findings   6 pre-flight failure'
+        '  5 partial success, Audit findings or an update   6 pre-flight failure'
     )
     foreach ($line in $lines) { Write-Plain $line }
 }
 
-function Invoke-WlasCheckUpdate {
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $release = Invoke-RestMethod -Uri $Script:ReleaseApiUrl -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = "WLAS/$($Script:Version)" }
-        $tag = "$($release.tag_name)".TrimStart('v', 'V')
-        $latest = [version]($tag.Split('-')[0])
-        $current = [version]($Script:Version.Split('-')[0])
-        if ($latest -gt $current) { Write-Warn "WLAS $tag is out (this is $($Script:Version)): $($release.html_url)" }
-        else { Write-Ok "WLAS $($Script:Version) is the latest release." }
+#endregion
+
+#region -- Update check (tells you, never updates) ----------------------------------
+
+# Asks GitHub for the latest release tag. A script block, so -CheckUpdate can call
+# it directly and the menu can run the same code in the background.
+$Script:LatestTagRequest = {
+    param ([string]$Uri, [string]$Agent, [int]$Seconds)
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $release = Invoke-RestMethod -Uri $Uri -UseBasicParsing -TimeoutSec $Seconds -Headers @{ 'User-Agent' = $Agent }
+    "$($release.tag_name)"
+}
+
+# Compares this version with the latest release tag. A pre-release counts as older
+# than the release it leads up to, so 9.1.0-rc2 is told about 9.1.0. Only a plain
+# x.y.z tag is accepted: that keeps pre-releases out even if one was published
+# without the pre-release box ticked, and nothing odd from the network is printed.
+function Get-WlasUpdateInfo {
+    param ([string]$Current, [string]$LatestTag)
+    if ($LatestTag -notmatch '^[vV]?([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})\z') {
+        throw (Build-WlasError $Script:ExitCodes.Runtime 'GitHub did not return a usable version for the latest release.')
     }
-    catch {
-        Write-Warn "Could not check for a newer release: $(Get-WlasErrorMessage $_)"
+    $latest = $Matches[1]
+    $base = $Current.Split('-')[0]
+    $newer = ([version]$latest -gt [version]$base) -or ([version]$latest -eq [version]$base -and $Current.Contains('-'))
+    return [pscustomobject][ordered]@{
+        current   = $Current
+        latest    = $latest
+        available = $newer
+        url       = "$($Script:RepoUrl)/releases/tag/$LatestTag"
     }
 }
+
+# -CheckUpdate. Alone, it sets the exit code so a scheduled RMM task can alert on
+# it. Next to other work it only prints, and never changes how that work is judged.
+function Invoke-WlasCheckUpdate {
+    param ([bool]$Alone)
+    # With -Raw nothing but the password may reach stdout, so there is no point asking.
+    if ($Script:Run.Raw) { return }
+    try {
+        $tag = & $Script:LatestTagRequest $Script:ReleaseApiUrl "WLAS/$($Script:Version)" $Script:UpdateTimeoutSeconds
+        $info = Get-WlasUpdateInfo -Current $Script:Version -LatestTag "$tag"
+        $Script:Run.Update = $info
+        if ($info.available) {
+            Write-Warn "Update available: WLAS v$($info.latest) (this is v$($info.current)). $($info.url)"
+            if ($Alone) { $Script:WlasExitCode = $Script:ExitCodes.Partial }
+        }
+        elseif ($info.latest -eq $info.current) { Write-Ok "WLAS v$($info.current) is the latest release." }
+        else { Write-Ok "No newer release. This is WLAS v$($info.current), and the latest release is v$($info.latest)." }
+    }
+    catch {
+        $text = "Could not check for a newer release: $(Get-WlasErrorMessage $_)"
+        if ($Alone) {
+            Write-Fail $text
+            $Script:WlasExitCode = $Script:ExitCodes.Runtime
+        }
+        else { Write-Warn $text }
+    }
+}
+
+# The menu's check runs in the background, so a machine that cannot reach GitHub
+# never holds the menu up for more than UpdateMenuWaitMs.
+$Script:MenuUpdate = @{ Shell = $null; Handle = $null; Waited = $false; Info = $null }
+
+function Invoke-WlasBackgroundUpdateCheck {
+    try {
+        $shell = [powershell]::Create()
+        [void]$shell.AddScript($Script:LatestTagRequest.ToString())
+        [void]$shell.AddArgument($Script:ReleaseApiUrl).AddArgument("WLAS/$($Script:Version)").AddArgument($Script:UpdateTimeoutSeconds)
+        $Script:MenuUpdate = @{ Shell = $shell; Handle = $shell.BeginInvoke(); Waited = $false; Info = $null }
+    }
+    catch { Write-Verbose "Update check not started: $(Get-WlasErrorMessage $_)" }
+}
+
+# The answer once it is in, or $null. The first call waits a moment for it; later
+# ones only look. A failed check stays quiet: the menu is not the place for it.
+function Get-WlasBackgroundUpdate {
+    $check = $Script:MenuUpdate
+    if ($null -ne $check.Shell) {
+        $wait = 0
+        if (-not $check.Waited) { $wait = $Script:UpdateMenuWaitMs; $check.Waited = $true }
+        if ($check.Handle.AsyncWaitHandle.WaitOne($wait)) {
+            try {
+                $tag = @($check.Shell.EndInvoke($check.Handle)) | Select-Object -Last 1
+                $check.Info = Get-WlasUpdateInfo -Current $Script:Version -LatestTag "$tag"
+            }
+            catch { Write-Verbose "Update check failed: $(Get-WlasErrorMessage $_)" }
+            finally { $check.Shell.Dispose(); $check.Shell = $null }
+        }
+    }
+    return $check.Info
+}
+
+#endregion
+
+#region -- JSON output --------------------------------------------------------------
 
 function Write-WlasJsonDocument {
     $run = $Script:Run
@@ -3310,6 +3411,7 @@ function Write-WlasJsonDocument {
     if ($null -ne $run.Accounts) { $doc.accounts = @($run.Accounts) }
     if ($run.AccountInfo.Count -gt 0) { $doc.accountInfo = @($run.AccountInfo.ToArray()) }
     if ($null -ne $run.Audit) { $doc.audit = $run.Audit }
+    if ($null -ne $run.Update) { $doc.update = $run.Update }
     if ($run.Passwords.Count -gt 0) { $doc.passwords = @($run.Passwords.ToArray()) }
     Write-Output ($doc | ConvertTo-Json -Depth 8)
 }
@@ -3398,13 +3500,12 @@ function Invoke-WLAS {
 
         if ($mode -ne 'Tui') { Write-Info "WLAS v$($Script:Version)" }
         if ($run.WhatIf) { Write-Info 'Dry run: nothing will be changed.' }
-        if ($o.CheckUpdate) { Invoke-WlasCheckUpdate }
         Publish-WlasOutput
 
         switch ($mode) {
-            'CheckUpdate' { return }
+            'CheckUpdate' { }
             'Tui' {
-                Invoke-TUI
+                Invoke-TUI -NoUpdateCheck ([bool]$o.NoUpdateCheck)
                 return
             }
             'Info' {
@@ -3412,7 +3513,6 @@ function Invoke-WLAS {
                     Show-WlasUserInfo -Target $t
                     Publish-WlasOutput
                 }
-                return
             }
             'Actions' {
                 $plan = Get-WlasPlan -Opt $o
@@ -3426,6 +3526,13 @@ function Invoke-WLAS {
                 Write-WlasSummary
                 $Script:WlasExitCode = Get-WlasRunExitCode
             }
+        }
+        if ($o.CheckUpdate) {
+            # The account work is done, so another waiting run need not wait for GitHub.
+            Exit-WlasLock -Mutex $run.Lock
+            $run.Lock = $null
+            Publish-WlasOutput
+            Invoke-WlasCheckUpdate -Alone ($mode -eq 'CheckUpdate')
         }
     }
     catch {
@@ -3458,6 +3565,14 @@ function Test-WlasVirtualTerminal {
     catch { return $false }
 }
 
+# OSC 8 makes a link clickable in Windows Terminal, VS Code and most SSH clients.
+function Format-TuiLink {
+    param ([string]$Url)
+    if (-not (Test-WlasVirtualTerminal)) { return $Url }
+    $esc = [char]27
+    return "$esc]8;;$Url$esc\$Url$esc]8;;$esc\"
+}
+
 function Write-TuiBanner {
     Clear-WlasScreen
     $title = "   WLAS v$($Script:Version)   "
@@ -3466,13 +3581,11 @@ function Write-TuiBanner {
     Write-Host $bar -ForegroundColor Cyan
     Write-Host "  |$title|" -ForegroundColor Cyan
     Write-Host $bar -ForegroundColor Cyan
-    # OSC 8 makes the link clickable in Windows Terminal, VS Code and most SSH clients.
-    $esc = [char]27
-    if (Test-WlasVirtualTerminal) {
-        Write-Host "  $esc]8;;$($Script:RepoUrl)$esc\$($Script:RepoUrl)$esc]8;;$esc\" -ForegroundColor DarkGray
-    }
-    else {
-        Write-Host "  $($Script:RepoUrl)" -ForegroundColor DarkGray
+    Write-Host "  $(Format-TuiLink $Script:RepoUrl)" -ForegroundColor DarkGray
+    $update = Get-WlasBackgroundUpdate
+    if ($update -and $update.available) {
+        Write-Host "  Update available: v$($update.latest)" -ForegroundColor Yellow
+        Write-Host "  $(Format-TuiLink $update.url)" -ForegroundColor Yellow
     }
 }
 
@@ -3852,6 +3965,8 @@ function Invoke-TuiAudit {
 }
 
 function Invoke-TUI {
+    param ([bool]$NoUpdateCheck)
+    if (-not $NoUpdateCheck) { Invoke-WlasBackgroundUpdateCheck }
     $run = $Script:Run
     $run.Mode = 'Tui'
     $run.NoConfirm = $true

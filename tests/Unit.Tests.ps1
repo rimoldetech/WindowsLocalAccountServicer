@@ -216,6 +216,7 @@ Describe 'Usage checks (exit code 2)' {
         @{ Case = '-Raw without a password action'; Bound = @{ Username = 'u'; Action = 'Enable'; Raw = $true } }
         @{ Case = '-Raw with -PasswordOutput None'; Bound = @{ Username = 'u'; Action = 'Create'; Raw = $true; PasswordOutput = 'None' } }
         @{ Case = '-EchoPassword with -PasswordOutput File'; Bound = @{ Username = 'u'; Action = 'Create'; EchoPassword = $true; PasswordOutput = 'File' } }
+        @{ Case = '-CheckUpdate with -NoUpdateCheck'; Bound = @{ CheckUpdate = $true; NoUpdateCheck = $true } }
         @{ Case = 'a 49-character description';   Bound = @{ Username = 'u'; Action = 'Create'; Description = ('d' * 49) } }
         @{ Case = 'a 257-character full name';    Bound = @{ Username = 'u'; Action = 'Create'; FullName = ('f' * 257) } }
         @{ Case = 'a bad -AccountExpires';        Bound = @{ Username = 'u'; Action = 'SetInfo'; AccountExpires = 'someday' } }
@@ -610,6 +611,105 @@ Describe 'Audit findings' {
         $codes | Should -Contain 'OrphanedAdminSid'
         $codes | Should -Contain 'OrphanedUserListEntry'
         $codes | Should -Contain 'OrphanedProfile'
+    }
+}
+
+Describe 'Update check' {
+    BeforeAll {
+        $Script:RealVersion = $Script:Version
+        $Script:RealRequest = $Script:LatestTagRequest
+    }
+    BeforeEach {
+        Initialize-WlasRun
+        $Script:WlasExitCode = 0
+        $Script:Version = '4.0.0-rc2'
+    }
+    AfterAll {
+        $Script:Version = $Script:RealVersion
+        $Script:LatestTagRequest = $Script:RealRequest
+    }
+
+    It 'says available=<Expected> for <Current> when the latest is <Tag>' -ForEach @(
+        @{ Current = '4.0.0-rc2'; Tag = 'v3.2.0';  Expected = $false }
+        @{ Current = '4.0.0-rc2'; Tag = 'v4.0.0';  Expected = $true }
+        @{ Current = '4.0.0-rc2'; Tag = 'v4.0.1';  Expected = $true }
+        @{ Current = '4.1.0-rc1'; Tag = 'v4.0.0';  Expected = $false }
+        @{ Current = '4.0.0';     Tag = 'v4.0.0';  Expected = $false }
+        @{ Current = '4.0.0';     Tag = '4.0.1';   Expected = $true }
+        @{ Current = '4.9.0';     Tag = 'v4.10.0'; Expected = $true }
+        @{ Current = '4.1.0';     Tag = 'v4.0.0';  Expected = $false }
+    ) {
+        (Get-WlasUpdateInfo -Current $Current -LatestTag $Tag).available | Should -Be $Expected
+    }
+
+    It 'refuses the tag <Tag>' -ForEach @(
+        @{ Tag = 'v4.0.0-rc3' }, @{ Tag = '' }, @{ Tag = 'nightly' }, @{ Tag = 'v4.0' }, @{ Tag = "v4.0.0`n[OK] fake" }
+    ) {
+        { Get-WlasUpdateInfo -Current '4.0.0-rc2' -LatestTag $Tag } | Should -Throw
+    }
+
+    It 'warns and exits 5 when run on its own and there is an update' {
+        $Script:LatestTagRequest = { 'v4.0.0' }
+        Invoke-WlasCheckUpdate -Alone $true
+        $Script:WlasExitCode | Should -Be 5
+        $Script:Run.Queue[0].Level | Should -Be 'Warn'
+        $Script:Run.Queue[0].Text | Should -Match 'Update available: WLAS v4\.0\.0 .*releases/tag/v4\.0\.0'
+    }
+
+    It 'exits 0 when there is no update' {
+        $Script:LatestTagRequest = { 'v3.2.0' }
+        Invoke-WlasCheckUpdate -Alone $true
+        $Script:WlasExitCode | Should -Be 0
+        $Script:Run.Queue[0].Level | Should -Be 'Ok'
+    }
+
+    It 'exits 1 when run on its own and the check fails' {
+        $Script:LatestTagRequest = { throw 'no network' }
+        Invoke-WlasCheckUpdate -Alone $true
+        $Script:WlasExitCode | Should -Be 1
+        $Script:Run.Queue[0].Level | Should -Be 'Error'
+    }
+
+    It 'never changes the exit code of other work' {
+        $Script:LatestTagRequest = { 'v4.0.0' }
+        Invoke-WlasCheckUpdate -Alone $false
+        $Script:LatestTagRequest = { throw 'no network' }
+        Invoke-WlasCheckUpdate -Alone $false
+        $Script:WlasExitCode | Should -Be 0
+        @($Script:Run.Queue.ToArray() | ForEach-Object { $_.Level }) | Should -Be @('Warn', 'Warn')
+    }
+
+    It 'does not even ask with -Raw' {
+        Initialize-WlasRun -RawOutput $true
+        $Script:LatestTagRequest = { throw 'should not run' }
+        Invoke-WlasCheckUpdate -Alone $false
+        $Script:Run.Queue.Count | Should -Be 0
+    }
+
+    It 'gives the menu the answer from the background' {
+        $Script:LatestTagRequest = { 'v4.0.0' }
+        Invoke-WlasBackgroundUpdateCheck
+        (Get-WlasBackgroundUpdate).latest | Should -Be '4.0.0'
+        (Get-WlasBackgroundUpdate).available | Should -BeTrue
+    }
+
+    It 'holds the menu once and briefly when GitHub does not answer' {
+        $Script:LatestTagRequest = { Start-Sleep -Seconds 6; 'v4.0.0' }
+        Invoke-WlasBackgroundUpdateCheck
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        Get-WlasBackgroundUpdate | Should -BeNullOrEmpty
+        $clock.ElapsedMilliseconds | Should -BeLessThan 4000
+        $clock.Restart()
+        Get-WlasBackgroundUpdate | Should -BeNullOrEmpty
+        $clock.ElapsedMilliseconds | Should -BeLessThan 500
+        [void]$Script:MenuUpdate.Handle.AsyncWaitHandle.WaitOne(15000)
+        (Get-WlasBackgroundUpdate).available | Should -BeTrue
+    }
+
+    It 'stays quiet in the menu when the check fails' {
+        $Script:LatestTagRequest = { throw 'no network' }
+        Invoke-WlasBackgroundUpdateCheck
+        Get-WlasBackgroundUpdate | Should -BeNullOrEmpty
     }
 }
 
