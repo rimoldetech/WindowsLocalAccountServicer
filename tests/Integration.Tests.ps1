@@ -661,7 +661,7 @@ Describe 'Interactive menu driven through stdin' -Skip:(-not $Script:OnWindows) 
         $out = Join-Path $TestDrive 'tui-out.txt'
         $env:WLAS_TUI_ALLOW_REDIRECTED = '1'
         try {
-            $p = Start-Process -FilePath $Script:PowerShell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script:WlasPath`"" `
+            $p = Start-Process -FilePath $Script:PowerShell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script:WlasPath`"", '-NoUpdateCheck' `
                 -RedirectStandardInput $in -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
             $null = $p.Handle
             $done = $p.WaitForExit(120000)
@@ -672,6 +672,162 @@ Describe 'Interactive menu driven through stdin' -Skip:(-not $Script:OnWindows) 
         $done | Should -BeTrue
         (Get-LocalUser -Name $name -ErrorAction SilentlyContinue).FullName | Should -Be 'Menu User'
         $p.ExitCode | Should -Be 0
+    }
+}
+
+# Uses a stand-in for GitHub on this machine, so the results do not depend on the
+# network or on what is released right now.
+Describe 'Update check' -Skip:(-not $Script:OnWindows) {
+    BeforeAll {
+        # A tiny HTTP server. It answers with -Tag, or accepts and never answers
+        # when -Tag is empty, and writes a line to -Log per connection.
+        function New-FakeGitHub {
+            param ([string]$Tag, [string]$Log)
+            $probe = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+            $probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
+            $job = Start-Job -ArgumentList $port, $Tag, $Log -ScriptBlock {
+                param ($port, $tag, $log)
+                $server = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), $port
+                $server.Start()
+                Set-Content -LiteralPath $log -Value 'listening'
+                $open = @()
+                while ($true) {
+                    $client = $server.AcceptTcpClient()
+                    Add-Content -LiteralPath $log -Value 'request'
+                    if (-not $tag) { $open += $client; continue }
+                    $stream = $client.GetStream()
+                    $buffer = New-Object byte[] 4096
+                    [void]$stream.Read($buffer, 0, $buffer.Length)
+                    $body = '{"tag_name":"' + $tag + '"}'
+                    $text = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+                    $bytes = [System.Text.Encoding]::ASCII.GetBytes($text)
+                    $stream.Write($bytes, 0, $bytes.Length)
+                    $client.Close()
+                }
+            }
+            for ($i = 0; $i -lt 150 -and -not (Test-Path -LiteralPath $Log); $i++) { Start-Sleep -Milliseconds 200 }
+            Test-Path -LiteralPath $Log | Should -BeTrue
+            return [pscustomobject]@{ Job = $job; Url = "http://127.0.0.1:$port/latest"; Log = $Log }
+        }
+
+        # A copy of WLAS.ps1 that says it is -Version and asks -Url.
+        function New-WlasCopy {
+            param ([string]$Version, [string]$Url)
+            $text = [System.IO.File]::ReadAllText($Script:WlasPath)
+            $text = [regex]::Replace($text, "(?m)^\`$Script:Version = '[^']*'", "`$Script:Version = '$Version'")
+            $text = [regex]::Replace($text, "(?m)^\`$Script:ReleaseApiUrl = '[^']*'", "`$Script:ReleaseApiUrl = '$Url'")
+            $path = Join-Path $TestDrive ('wlas-' + [guid]::NewGuid().ToString('N') + '.ps1')
+            [System.IO.File]::WriteAllText($path, $text)
+            return $path
+        }
+
+        function Invoke-WlasCopy {
+            param ([string]$Path, [string[]]$Arguments)
+            $real = $Script:WlasPath
+            $Script:WlasPath = $Path
+            try { return (Invoke-Wlas $Arguments) } finally { $Script:WlasPath = $real }
+        }
+
+        # Opens the menu, refreshes once and exits.
+        function Invoke-MenuCopy {
+            param ([string]$Path, [string[]]$Extra = @())
+            $in = Join-Path $TestDrive 'update-in.txt'
+            $out = Join-Path $TestDrive 'update-out.txt'
+            Set-Content -LiteralPath $in -Value @('1', '5') -Encoding ASCII
+            $env:WLAS_TUI_ALLOW_REDIRECTED = '1'
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $p = Start-Process -FilePath $Script:PowerShell -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Path`"") + $Extra) `
+                    -RedirectStandardInput $in -RedirectStandardOutput $out -PassThru -WindowStyle Hidden
+                $null = $p.Handle
+                if (-not $p.WaitForExit(60000)) { $p.Kill() }
+            }
+            finally { Remove-Item Env:\WLAS_TUI_ALLOW_REDIRECTED }
+            $text = Get-Content -LiteralPath $out -Raw
+            Write-Host "---- menu $($Extra -join ' ') => exit $($p.ExitCode) in $($clock.ElapsedMilliseconds) ms"
+            return [pscustomobject]@{ Code = $p.ExitCode; Output = $text; Ms = $clock.ElapsedMilliseconds }
+        }
+
+        $Script:FakeNew = New-FakeGitHub -Tag 'v4.0.0' -Log (Join-Path $TestDrive 'new.log')
+        $Script:FakeSilent = New-FakeGitHub -Tag '' -Log (Join-Path $TestDrive 'silent.log')
+    }
+    AfterAll {
+        foreach ($fake in @($Script:FakeNew, $Script:FakeSilent)) { if ($fake) { Remove-Job -Job $fake.Job -Force } }
+    }
+
+    It 'exits 5 on its own when an rc is told about its final release' {
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '4.0.0-rc2' -Url $FakeNew.Url) -Arguments @('-CheckUpdate')
+        $r.Code | Should -Be 5
+        $r.Output | Should -Match '\[WARN\]\s+Update available: WLAS v4\.0\.0 \(this is v4\.0\.0-rc2\)'
+    }
+
+    It 'exits 0 on its own when this is the latest release' {
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '4.0.0' -Url $FakeNew.Url) -Arguments @('-CheckUpdate')
+        $r.Code | Should -Be 0
+        $r.Output | Should -Match 'is the latest release'
+    }
+
+    It 'exits 1 on its own when GitHub cannot be reached' {
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '4.0.0' -Url 'http://127.0.0.1:9/latest') -Arguments @('-CheckUpdate')
+        $r.Code | Should -Be 1
+        $r.Output | Should -Match 'Could not check for a newer release'
+    }
+
+    It 'prints after the other output and keeps its exit code' {
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '3.0.0' -Url $FakeNew.Url) -Arguments @('-Action', 'List', '-CheckUpdate')
+        $r.Code | Should -Be 0
+        $r.Lines[-1] | Should -Match 'Update available'
+        $r.Output.IndexOf('[SUMMARY]') | Should -BeLessThan $r.Output.IndexOf('Update available')
+    }
+
+    It 'puts the answer in the JSON document' {
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '4.0.0-rc2' -Url $FakeNew.Url) -Arguments @('-CheckUpdate', '-OutputFormat', 'Json')
+        $r.Code | Should -Be 5
+        $doc = $r.Output | ConvertFrom-Json
+        $doc.exitCode | Should -Be 5
+        $doc.update.available | Should -BeTrue
+        $doc.update.latest | Should -Be '4.0.0'
+    }
+
+    It 'leaves -Raw output as the password alone' {
+        $name = New-TestName
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '3.0.0' -Url $FakeNew.Url) -Arguments @('-Username', $name, '-Action', 'Create', '-Raw', '-CheckUpdate')
+        $r.Code | Should -Be 0
+        $r.Lines.Count | Should -Be 1
+        Test-LocalCredential -Name $name -Password $r.Lines[0] | Should -BeTrue
+    }
+
+    It 'does not contact GitHub in a normal run' {
+        $before = @(Get-Content -LiteralPath $FakeNew.Log).Count
+        $r = Invoke-WlasCopy -Path (New-WlasCopy -Version '3.0.0' -Url $FakeNew.Url) -Arguments @('-Action', 'List')
+        $r.Output | Should -Not -Match 'Update available'
+        @(Get-Content -LiteralPath $FakeNew.Log).Count | Should -Be $before
+    }
+
+    It 'shows the notice in the menu' {
+        $r = Invoke-MenuCopy -Path (New-WlasCopy -Version '4.0.0-rc2' -Url $FakeNew.Url)
+        $r.Code | Should -Be 0
+        $r.Output | Should -Match 'Update available: v4\.0\.0'
+        $r.Output | Should -Match 'releases/tag/v4\.0\.0'
+    }
+
+    It 'does not contact GitHub from the menu with -NoUpdateCheck' {
+        $before = @(Get-Content -LiteralPath $FakeNew.Log).Count
+        $r = Invoke-MenuCopy -Path (New-WlasCopy -Version '4.0.0-rc2' -Url $FakeNew.Url) -Extra '-NoUpdateCheck'
+        $r.Code | Should -Be 0
+        $r.Output | Should -Not -Match 'Update available'
+        @(Get-Content -LiteralPath $FakeNew.Log).Count | Should -Be $before
+    }
+
+    It 'opens and closes the menu promptly when GitHub never answers' {
+        $path = New-WlasCopy -Version '4.0.0-rc2' -Url $FakeSilent.Url
+        $quick = Invoke-MenuCopy -Path $path -Extra '-NoUpdateCheck'
+        $r = Invoke-MenuCopy -Path $path
+        $r.Code | Should -Be 0
+        $r.Output | Should -Match 'Goodbye'
+        $r.Output | Should -Not -Match 'Update available'
+        ($r.Ms - $quick.Ms) | Should -BeLessThan 6000
+        Get-Content -LiteralPath $FakeSilent.Log | Should -Contain 'request'
     }
 }
 

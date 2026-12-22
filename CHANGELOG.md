@@ -22,7 +22,8 @@ All notable changes to this project will be documented in this file.
 - `-ParametersJson`, `-ParametersBase64` and `-ParametersFile` take every parameter as one JSON object, which avoids shell quoting trouble with special characters.
 - `-LogPath` also appends a line per change to a file. No log ever contains a password.
 - `-ContinueOnError` carries on with an account's remaining actions after one fails.
-- `-CheckUpdate` says whether a newer release is out. It never updates anything.
+- `-CheckUpdate` says whether a newer release is out, after any other output. On its own it exits 5 if there is one, so a scheduled RMM task can alert on it. It never offers a pre-release and never updates anything.
+- The menu shows a line under the repo link when a newer release is out. `-NoUpdateCheck` turns that off, for machines that should not contact GitHub.
 - `-Verbose` shows how long each phase of a run took, for chasing a slow machine.
 - Every run ends with a `[SUMMARY]` line. `[NOCHANGE]`, `[SKIP]` and `[DRYRUN]` join the existing prefixes.
 - Account information also shows lockout, password dates and flags, last sign-in, expiry, groups, profile, sessions and LAPS management.
@@ -37,7 +38,7 @@ All notable changes to this project will be documented in this file.
 - Breaking: a misspelled parameter is an error instead of being ignored, since `Create` with `-Pasword` used to succeed with a random password.
 - Breaking: contradictory options are refused before anything runs: Enable with Disable, Promote with Demote, Hide with Show, Delete with any other change, and `-Password` with `-NoPassword`.
 - Breaking: an empty `-Password ''` is an error instead of quietly generating a password.
-- Breaking: errors exit with a code for the kind of failure instead of always 1, so an RMM alert can tell them apart: 1 failed, 2 usage error, 3 account not found, 4 blocked by a guard, 5 partial success or Audit findings, 6 pre-flight failure.
+- Breaking: errors exit with a code for the kind of failure instead of always 1, so an RMM alert can tell them apart: 1 failed, 2 usage error, 3 account not found, 4 blocked by a guard, 5 partial success, Audit findings or an available update, 6 pre-flight failure.
 - Breaking: WLAS always runs in 64-bit Windows PowerShell 5.1. Started from PowerShell 7 or a 32-bit host, it relaunches itself there and passes the output and exit code back.
 - Breaking: every change is written to the Application event log (source WLAS), so there is a record of what was done. `-NoEventLog` turns it off.
 - Breaking: `Delete`, `Disable` and `Demote` ask for confirmation in an interactive console. RMM runs never prompt, and `-Confirm:$false` skips it.

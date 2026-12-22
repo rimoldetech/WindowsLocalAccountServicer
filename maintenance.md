@@ -43,7 +43,7 @@ A checklist for keeping WLAS working, meant to be run every couple of months. WL
 
 9. Check the code-signing certificate, if the `SIGNING_CERT_PFX_BASE64` secret is set. If it expires before the next check, renew it and update both secrets. An expired certificate makes the Release workflow fail at "Sign".
 
-9.5. Check the GitHub releases API still returns `tag_name` and `html_url` for `-CheckUpdate`: `curl -s https://api.github.com/repos/rimoldetech/WindowsLocalAccountServicer/releases/latest | grep -e tag_name -e html_url`.
+9.5. Run `.\WLAS.ps1 -CheckUpdate` against the real GitHub, since CI uses a stand-in for it. It should name the newest final release, never an rc. If it can't, check the API still returns `tag_name`: `curl -s https://api.github.com/repos/rimoldetech/WindowsLocalAccountServicer/releases/latest | grep tag_name`. Release tags have to stay in the form `v4.1.0`, since the check ignores anything else.
 
 10. Do the hand tests below on the VM, since CI can't.
 
@@ -55,6 +55,7 @@ CI runs on Windows Server in a non-interactive session with no domain, no Entra,
 
 - **Windows 10 and Windows 11, and Server 2016 and 2019.** Run a Create, Hide, Demote, Delete with `-DeleteProfile` and an Audit on each.
 - **The menu in a real console.** Hidden password entry (nothing echoes, typing it twice), "Copy it to the clipboard?" actually copying, the screen and scrollback clearing afterwards, the repo link being clickable in Windows Terminal, Delete showing the summary and wanting the account name typed, and typing OVERRIDE on a blocked action.
+- **Update notice.** With an older copy in a real console, the menu shows the yellow "Update available" line and its link is clickable. With the network unplugged the menu still opens within a couple of seconds.
 - **Prompts.** `-Confirm` asking per change, Delete, Disable and Demote asking on their own in a console, and `-Confirm:$false` skipping that.
 - **Last administrator.** On a VM where one local account is the only enabled admin: Demote and Disable of it must exit 4. Add an Entra or domain admin and check it still exits 4.
 - **Current identity.** Signed in as an admin in a console, Disable or Demote your own account must exit 4.

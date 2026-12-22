@@ -56,6 +56,8 @@ Get-FileHash .\WLAS.ps1 -Algorithm SHA256
 .\WLAS.ps1
 ```
 
+The menu asks GitHub once, as it opens, whether a newer release is out, and shows a yellow line under the repo link if so. It waits two seconds at most, shows nothing if GitHub can't be reached, and never updates itself. `-NoUpdateCheck` turns that off.
+
 With no arguments and no console (an RMM job, say), WLAS prints an error and exits 2 instead of waiting for input that will never come.
 
 ### Command line and RMM
@@ -163,7 +165,8 @@ Every action reports `[NOCHANGE]` instead of `[OK]` when there was nothing to do
 | `-NoEventLog` | Don't write to the Application event log. |
 | `-StaleDays`, `-Fix` | Audit: days without a sign-in before an account counts as stale (default 90), and remove orphaned sign-in screen entries. |
 | `-ParametersJson`, `-ParametersBase64`, `-ParametersFile` | Every parameter as one JSON object. Command-line values win over the payload, and unknown keys are an error. Prefer `-ParametersBase64` from an RMM tool: Windows PowerShell 5.1 and `cmd` strip the double quotes out of raw JSON on the way to the script. |
-| `-CheckUpdate` | Say whether a newer release is out. Never updates anything. |
+| `-CheckUpdate` | Ask GitHub whether a newer release is out, and say so after any other output. Never offers a pre-release and never updates anything. On its own it exits 5 if there's a newer release and 1 if the check failed. |
+| `-NoUpdateCheck` | Keep the menu from asking GitHub about updates when it opens. |
 | `-Verbose` | Also show how long each phase of the run took, for a machine where WLAS is slow. |
 
 ---
@@ -251,7 +254,7 @@ Every line starts with a prefix you can match on: `[OK]`, `[INFO]`, `[WARN]`, `[
 | 2 | Usage error: bad or contradictory parameters, or no action and no console |
 | 3 | The account doesn't exist |
 | 4 | Blocked by a safety guard. `-Force` overrides it |
-| 5 | Partial success (some actions or accounts failed), or Audit found something |
+| 5 | Partial success (some actions or accounts failed), Audit found something, or `-CheckUpdate` on its own found a newer release |
 | 6 | Pre-flight failure: not elevated, domain controller, or no Windows PowerShell 5.1 |
 
 A misspelled parameter is rejected by PowerShell itself before WLAS starts, with PowerShell's own message and exit code.
@@ -295,6 +298,8 @@ A password you supply is never printed back unless you ask with `-EchoPassword`.
 
 **Hidden admins.** Hiding an administrator from the sign-in screen is a known attacker trick (MITRE ATT&CK T1564.002). WLAS logs every Hide, and Audit lists hidden admins, so your legitimate ones can be told apart from someone else's.
 
+**Network access.** WLAS talks to one address, GitHub's public API for this repo's latest release, and only from the menu or with `-CheckUpdate`. It sends its own version number as the user agent and nothing about the machine or its accounts. An RMM run without `-CheckUpdate` makes no network calls.
+
 **Audit trail.** Every change writes an Application event log entry, source `WLAS`, with who ran it, the action, the account and its SID, and the result. Event IDs: 1000 changed, 1001 no change, 1002 failed, 1003 blocked, 1004 guard overridden with `-Force`, 1005 skipped.
 
 ---
@@ -305,7 +310,8 @@ A password you supply is never printed back unless you ask with `-EchoPassword`.
 - `-Action Create,Hide` works in the arguments box as written.
 - For a password with special characters, store its Base64 in a custom field and pass `-PasswordBase64 {{agent.customfield}}`.
 - To keep a generated password, run WLAS as a collector task with `-Raw` and point it at a custom field. With `-Raw` the only thing on stdout is the password, so the field gets exactly that.
-- Alert on the exit code: 4 means a guard stopped something, 5 means partial success or Audit findings.
+- Alert on the exit code: 4 means a guard stopped something, 5 means partial success, Audit findings, or an update when you ran `-CheckUpdate` on its own.
+- To hear about new versions, schedule `-CheckUpdate` on its own on ONE machine, weekly or so, and alert on exit code 5. TacticalRMM keeps one copy of the script for every agent, so one machine asking is enough.
 - `-OutputFormat Json` is there when you'd rather parse than regex.
 
 ---
