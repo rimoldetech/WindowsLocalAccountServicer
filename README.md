@@ -342,13 +342,16 @@ The test suites live in `tests/`. `maintenance.md` explains how to run them.
 ## Making a release
 
 1. Bump `$Script:Version` in `WLAS.ps1`, since that's the only place the version lives.
-2. Add the entry at the top of `changes.md`, header in the usual form: `2027.01.15 - 4.1.0, short title`. The release workflow finds the entry by that version number.
+2. In `CHANGELOG.md`, add a `## [4.1.0] - 2027-01-15` heading right under `## [Unreleased]`, so whatever was listed as unreleased now belongs to 4.1.0. The release workflow finds the section by that version number.
+
+2.5. At the bottom of the same file, add a `[4.1.0]` compare link and point `[Unreleased]` at `v4.1.0...HEAD`, since that's what makes the version headings clickable.
+
 3. Commit and push. Wait for Lint and Test to go green.
 4. On GitHub, go to Releases, draft a new release, create a new tag there (like `v4.1.0`) and publish it. Leave the title and notes empty, since the workflow overwrites both.
 5. Go to Actions, click Release, click Run workflow, pick that tag under "Use workflow from", and run it. (Typing the tag into the box works too.)
-6. Check the release: titled `WLAS 4.1.0`, the `changes.md` entry as its notes with the SHA-256 hashes and a "Full changelog" link, and `WLAS.ps1`, `WLAS-4.1.0.zip` and `SHA256SUMS.txt` attached.
+6. Check the release: titled `WLAS 4.1.0`, the `CHANGELOG.md` section as its notes with the SHA-256 hashes and a "Full changelog" link, and `WLAS.ps1`, `WLAS-4.1.0.zip` and `SHA256SUMS.txt` attached.
 
-The workflow stops before touching anything if it was run on a branch with no tag given, if the release doesn't exist yet, if the version in `WLAS.ps1` doesn't match the tag, if `changes.md` has no entry for it, or if the release's pre-release box doesn't match the tag. Running it again on the same tag replaces the files and notes, so a fix is just a re-run.
+The workflow stops before touching anything if it was run on a branch with no tag given, if the release doesn't exist yet, if the version in `WLAS.ps1` doesn't match the tag, if `CHANGELOG.md` has no section for it, or if the release's pre-release box doesn't match the tag. Running it again on the same tag replaces the files and notes, so a fix is just a re-run.
 
 For a release candidate, tag `v4.1.0-rc1` and tick "Set as a pre-release". The repo keeps saying 4.1.0; the attached copy gets 4.1.0-rc1 stamped in.
 

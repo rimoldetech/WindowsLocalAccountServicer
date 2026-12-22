@@ -47,7 +47,7 @@ A checklist for keeping WLAS working, meant to be run every couple of months. WL
 
 10. Do the hand tests below on the VM, since CI can't.
 
-11. Update the version: bump `$Script:Version` in `WLAS.ps1` (the only place it lives) and add an entry to `changes.md`. The Lint workflow fails if the two don't match.
+11. Update the version: bump `$Script:Version` in `WLAS.ps1` (the only place it lives) and add its section to `CHANGELOG.md`. The Lint workflow fails if the two don't match.
 
 ## Hand tests
 
@@ -79,12 +79,14 @@ The menu test drives WLAS through redirected stdin. Normally WLAS refuses to sho
 
 The Release workflow does the packaging, signing and notes. You create the release, it fills it in. The steps are in the README under "Making a release". In short:
 
-1. Bump `$Script:Version`, add the `changes.md` entry (`2027.01.15 - 4.1.0, short title`), commit and push.
+1. Bump `$Script:Version`, add the `CHANGELOG.md` section (`## [4.1.0] - 2027-01-15`, under `## [Unreleased]`) and its link at the bottom, commit and push.
 2. Create and publish the release with a new tag, `v4.1.0`, leaving the title and notes empty.
 3. Actions, Release, Run workflow, pick the tag under "Use workflow from".
 4. Check the release has `WLAS.ps1`, `WLAS-4.1.0.zip` and `SHA256SUMS.txt`, and the notes.
 
-For release candidates (`v4.1.0-rc1`, ticked as a pre-release), fixes between candidates go into the same 4.1.0 entry in `changes.md` rather than one entry per candidate. Update the date in its header when the final release goes out.
+For release candidates (`v4.1.0-rc1`, ticked as a pre-release), fixes between candidates go into the same 4.1.0 section in `CHANGELOG.md` rather than one section per candidate. Update the date in its heading when the final release goes out.
+
+`CHANGELOG.md` follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Newest version first, `YYYY-MM-DD` dates, and only the sections Added, Changed, Deprecated, Removed, Fixed and Security, leaving out empty ones. Write entries for people using WLAS, put the reason in the entry, and start breaking ones with "Breaking:". Work that isn't going out yet goes under `## [Unreleased]`, which Lint and the release workflow both skip.
 
 `WLAS.ps1` keeps the same name every release, on purpose: `releases/latest/download/WLAS.ps1` always resolves to the newest final release, and the README points people there. GitHub's "latest" skips pre-releases.
 
