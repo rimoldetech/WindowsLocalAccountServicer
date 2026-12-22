@@ -54,7 +54,7 @@
 * `-Verbose` shows how long each phase of a run took
 * The version number lives in one place, `$Script:Version`
 * The entry point is `Invoke-WLAS`, so the script can be dot-sourced for testing without running
-* New Pester unit and integration tests, PSScriptAnalyzer, and GitHub Actions workflows for lint, tests (Windows Server 2022 and 2025, 32-bit host, PowerShell 7 relaunch) and releases
+* New Pester unit and integration tests, PSScriptAnalyzer, and GitHub Actions workflows for lint, tests (Windows Server 2022 and 2025, 32-bit host, PowerShell 7 relaunch) and releases. A release attaches WLAS.ps1, a zip of the script, README, changelog and license, and SHA-256 hashes
 * New `maintenance.md` and this changelog, filled in back to 1.0.0 from the git history
 
 Reasons for changes: a review of 3.2.0 found Demote could silently fail on machines with orphaned SIDs, supplied passwords were echoed into RMM logs, typos were ignored, an argument-less run hung under RMM, 32-bit hosts wrote to the wrong registry view, the menu reported things that had not happened, and a failed Create could leave an account nobody knew the password to. The rest makes WLAS easier and safer to drive from an RMM tool. The user base is small, so it all ships at once as 4.0.0.

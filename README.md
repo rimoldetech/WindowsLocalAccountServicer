@@ -34,7 +34,7 @@ Run it with arguments and it does the job, prints `[OK]` / `[WARN]` / `[ERROR]` 
 
 ## Getting it
 
-Every release has `WLAS.ps1` attached on its own, plus a zip with the script and docs, plus `SHA256SUMS.txt`.
+Every release has `WLAS.ps1` attached on its own, plus a zip with the script, README, changelog and license, plus `SHA256SUMS.txt`.
 
 ```powershell
 Invoke-WebRequest https://github.com/rimoldetech/WindowsLocalAccountServicer/releases/latest/download/WLAS.ps1 -OutFile WLAS.ps1
